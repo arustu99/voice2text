@@ -12,7 +12,15 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['favicon.ico', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
+        includeAssets: [
+          'favicon.ico',
+          'apple-touch-icon.png',
+          'pwa-192x192.png',
+          'pwa-512x512.png',
+          'pwa-maskable-512x512.png',
+          'screenshot-wide.png',
+          'screenshot-narrow.png',
+        ],
         manifest: {
           id: '/',
           name: 'Voice2Text Book Studio',
@@ -21,9 +29,21 @@ export default defineConfig(() => {
           theme_color: '#11243A',
           background_color: '#F8FAFC',
           display: 'standalone',
+          display_override: ['window-controls-overlay', 'standalone', 'minimal-ui'],
           orientation: 'portrait-primary',
+          dir: 'ltr',
+          lang: 'en',
           start_url: '/',
           scope: '/',
+          categories: ['books', 'productivity', 'utilities'],
+          prefer_related_applications: false,
+          handle_links: 'preferred',
+          launch_handler: {
+            client_mode: ['focus-existing', 'auto'],
+          },
+          edge_side_panel: {
+            preferred_width: 480,
+          },
           icons: [
             {
               src: '/pwa-192x192.png',
@@ -42,6 +62,61 @@ export default defineConfig(() => {
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
+            },
+          ],
+          screenshots: [
+            {
+              src: '/screenshot-wide.png',
+              sizes: '1280x720',
+              type: 'image/png',
+              form_factor: 'wide',
+              label: 'Voice2Text encrypted voice-to-book recording and chapter studio',
+            },
+            {
+              src: '/screenshot-narrow.png',
+              sizes: '720x1280',
+              type: 'image/png',
+              form_factor: 'narrow',
+              label: 'Voice2Text Android voice dictation, editing, and page printing',
+            },
+          ],
+          shortcuts: [
+            {
+              name: 'Record Chapter',
+              short_name: 'Record',
+              description: 'Start dictating into your active chapter',
+              url: '/?tab=record',
+              icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
+            {
+              name: 'Write & Edit',
+              short_name: 'Edit',
+              description: 'Edit book title, chapters, and manuscript prose',
+              url: '/?tab=edit',
+              icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
+            {
+              name: 'Pages & Print',
+              short_name: 'Print',
+              description: 'Preview book pages and print selected ranges',
+              url: '/?tab=print',
+              icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
+          ],
+          share_target: {
+            action: '/?tab=record',
+            method: 'GET',
+            params: {
+              title: 'title',
+              text: 'text',
+            },
+          },
+          file_handlers: [
+            {
+              action: '/?tab=vault',
+              accept: {
+                'application/json': ['.fvault'],
+              },
             },
           ],
         },

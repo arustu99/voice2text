@@ -53,7 +53,13 @@ export default function App() {
   const [saltBase64, setSaltBase64] = useState<string>('');
   const [payload, setPayload] = useState<VaultPayload | null>(null);
 
-  const [activeTab, setActiveTab] = useState<ActiveTab>('record');
+  const [activeTab, setActiveTab] = useState<ActiveTab>(() => {
+    const param = new URLSearchParams(window.location.search).get('tab');
+    if (param === 'record' || param === 'edit' || param === 'print' || param === 'vault') {
+      return param;
+    }
+    return 'record';
+  });
   const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | 'error'>('saved');
 
   const saveTimerRef = useRef<number | null>(null);
