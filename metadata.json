@@ -1,0 +1,6 @@
+{
+  "name": "FolioVoice",
+  "description": "Encrypted voice-to-book studio for Android & web. Dictate chapters, edit prose, save locally with AES-GCM encryption, and print any pages you choose.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
