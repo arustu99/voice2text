@@ -54,9 +54,17 @@ export const ManuscriptEditor: React.FC<ManuscriptEditorProps> = ({
           chapterTitle: `Chapter ${chapter.number}: ${chapter.title}`,
         }),
       });
-      const data = await response.json();
+      const rawBody = await response.text();
+      let data: { error?: string; formattedText?: string } = {};
+      if (rawBody) {
+        try {
+          data = JSON.parse(rawBody) as { error?: string; formattedText?: string };
+        } catch {
+          data = {};
+        }
+      }
       if (!response.ok) {
-        throw new Error(data.error || 'Could not polish chapter text.');
+        throw new Error(data.error || `Could not polish chapter text (${response.status}).`);
       }
       if (data.formattedText) {
         onUpdateChapterContent(chapter.id, data.formattedText);

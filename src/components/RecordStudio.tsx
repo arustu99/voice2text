@@ -67,6 +67,16 @@ function formatTimer(seconds: number): string {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
+async function safeReadJson<T extends Record<string, unknown>>(response: Response): Promise<T> {
+  const text = await response.text();
+  if (!text) return {} as T;
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    return {} as T;
+  }
+}
+
 export const RecordStudio: React.FC<RecordStudioProps> = ({
   book,
   chapter,
@@ -107,6 +117,11 @@ export const RecordStudio: React.FC<RecordStudioProps> = ({
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const liveTranscriptAccumRef = useRef<string>('');
   const fileUploadRef = useRef<HTMLInputElement | null>(null);
+  const recordingStateRef = useRef<'idle' | 'recording' | 'paused'>('idle');
+
+  useEffect(() => {
+    recordingStateRef.current = recordingState;
+  }, [recordingState]);
 
   useEffect(() => {
     return () => {
@@ -172,7 +187,7 @@ export const RecordStudio: React.FC<RecordStudioProps> = ({
         const x = i * (barWidth + 4);
         const y = Math.round((height - barHeight) / 2);
 
-        ctx.fillStyle = recordingState === 'paused' ? '#94A3B8' : '#1D4ED8';
+        ctx.fillStyle = recordingStateRef.current === 'paused' ? '#94A3B8' : '#1D4ED8';
         ctx.beginPath();
         ctx.roundRect(x, y, barWidth, barHeight, 3);
         ctx.fill();
@@ -338,9 +353,9 @@ export const RecordStudio: React.FC<RecordStudioProps> = ({
         }),
       });
 
-      const data = await response.json();
+      const data = await safeReadJson<{ error?: string; rawTranscript?: string; formattedText?: string }>(response);
       if (!response.ok) {
-        throw new Error(data.error || 'Transcription failed.');
+        throw new Error(data.error || `Transcription failed (${response.status}).`);
       }
 
       const converted = (data.formattedText || data.rawTranscript || '').trim();
@@ -430,9 +445,9 @@ export const RecordStudio: React.FC<RecordStudioProps> = ({
           previousContext: chapter.content.slice(-500),
         }),
       });
-      const data = await response.json();
+      const data = await safeReadJson<{ error?: string; formattedText?: string }>(response);
       if (!response.ok) {
-        throw new Error(data.error || 'Could not reformat draft.');
+        throw new Error(data.error || `Could not reformat draft (${response.status}).`);
       }
       if (data.formattedText) {
         setDraftText(data.formattedText);

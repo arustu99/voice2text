@@ -84,33 +84,32 @@ export default function App() {
 
   const commitPayloadUpdate = useCallback(
     (updater: (prev: VaultPayload) => VaultPayload) => {
-      setPayload((prev) => {
-        if (!prev) return prev;
-        const next = updater(prev);
-        const stamped: VaultPayload = {
-          ...next,
-          updatedAt: Date.now(),
-        };
+      const current = latestStateRef.current.payload;
+      if (!current) return;
+      const next = updater(current);
+      const stamped: VaultPayload = {
+        ...next,
+        updatedAt: Date.now(),
+      };
+      latestStateRef.current.payload = stamped;
+      setPayload(stamped);
 
-        if (saveTimerRef.current) {
-          window.clearTimeout(saveTimerRef.current);
+      if (saveTimerRef.current) {
+        window.clearTimeout(saveTimerRef.current);
+      }
+      setSaveStatus('saving');
+      saveTimerRef.current = window.setTimeout(async () => {
+        const { key, salt, payload: latestPayload } = latestStateRef.current;
+        if (!key || !salt || !latestPayload) return;
+        try {
+          await saveEncryptedVault(key, salt, latestPayload);
+          setSaveStatus('saved');
+          setLastUpdatedAt(latestPayload.updatedAt);
+          setVaultExists(true);
+        } catch {
+          setSaveStatus('error');
         }
-        setSaveStatus('saving');
-        saveTimerRef.current = window.setTimeout(async () => {
-          const { key, salt } = latestStateRef.current;
-          if (!key || !salt) return;
-          try {
-            await saveEncryptedVault(key, salt, stamped);
-            setSaveStatus('saved');
-            setLastUpdatedAt(stamped.updatedAt);
-            setVaultExists(true);
-          } catch {
-            setSaveStatus('error');
-          }
-        }, 250);
-
-        return stamped;
-      });
+      }, 250);
     },
     []
   );
