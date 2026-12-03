@@ -3,7 +3,7 @@ import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
-import {VitePWA} from 'vite-plugin-pwa';
+import {type ManifestOptions, VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
   return {
@@ -119,7 +119,23 @@ export default defineConfig(() => {
               },
             },
           ],
-        },
+          protocol_handlers: [
+            {
+              protocol: 'web+voice2text',
+              url: '/?tab=record&note=%s',
+            },
+          ],
+          related_applications: [],
+          scope_extensions: [
+            {
+              origin: 'https://voice2text.ai.studio',
+              type: 'origin',
+            },
+          ],
+          note_taking: {
+            new_note_url: '/?tab=record',
+          },
+        } as Partial<ManifestOptions>,
         workbox: {
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
