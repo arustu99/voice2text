@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   createUserWithEmailAndPassword,
@@ -85,6 +85,7 @@ export const VaultLockScreen: React.FC<VaultLockScreenProps> = ({
   const [isAuthLoading, setIsAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const [resendCooldown, setResendCooldown] = useState(0);
 
   // Local passphrase vault fields
   const [passphrase, setPassphrase] = useState('');
@@ -99,6 +100,28 @@ export const VaultLockScreen: React.FC<VaultLockScreenProps> = ({
   const [pendingBackupJson, setPendingBackupJson] = useState<string | null>(null);
   const [backupFileName, setBackupFileName] = useState<string>('');
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const t = window.setTimeout(() => setResendCooldown((c) => Math.max(0, c - 1)), 1000);
+    return () => window.clearTimeout(t);
+  }, [resendCooldown]);
+
+  const sendSafeVerification = async (user: User) => {
+    try {
+      await sendEmailVerification(user, {
+        url: `${window.location.origin}/`,
+        handleCodeInApp: true,
+      });
+    } catch (err) {
+      const code = (err as { code?: string })?.code ?? '';
+      if (code === 'auth/unauthorized-continue-uri' || code === 'auth/invalid-continue-uri') {
+        await sendEmailVerification(user);
+      } else {
+        throw err;
+      }
+    }
+  };
 
   const handleGoogleSignIn = async () => {
     setAuthError(null);
@@ -135,8 +158,9 @@ export const VaultLockScreen: React.FC<VaultLockScreenProps> = ({
         if (displayName.trim()) {
           await updateProfile(cred.user, { displayName: displayName.trim().slice(0, 120) });
         }
-        await sendEmailVerification(cred.user);
-        setAuthNotice('Account created! We sent a verification link to your email.');
+        await sendSafeVerification(cred.user);
+        setResendCooldown(30);
+        setAuthNotice('Account created! Check the newest email in your inbox (or spam) and tap the link.');
       } else {
         await signInWithEmailAndPassword(auth, trimmedEmail, password);
       }
@@ -176,7 +200,7 @@ export const VaultLockScreen: React.FC<VaultLockScreenProps> = ({
       if (auth.currentUser?.emailVerified) {
         await onVerificationComplete();
       } else {
-        setAuthError('Email is not verified yet. Please click the link in your inbox, then tap Check Again.');
+        setAuthError('Not verified yet. In Gmail, open the newest email at the bottom of the thread, or tap Continue with Google below.');
       }
     } catch (err) {
       setAuthError(formatAuthError(err));
@@ -186,13 +210,14 @@ export const VaultLockScreen: React.FC<VaultLockScreenProps> = ({
   };
 
   const handleResendVerification = async () => {
-    if (!unverifiedUser) return;
+    if (!unverifiedUser || resendCooldown > 0) return;
     setAuthError(null);
     setAuthNotice(null);
     setIsAuthLoading(true);
     try {
-      await sendEmailVerification(unverifiedUser);
-      setAuthNotice(`Sent another verification link to ${unverifiedUser.email}.`);
+      await sendSafeVerification(unverifiedUser);
+      setResendCooldown(30);
+      setAuthNotice(`Sent a fresh verification link to ${unverifiedUser.email}. Open only the newest email (older links expire automatically).`);
     } catch (err) {
       setAuthError(formatAuthError(err));
     } finally {
@@ -355,7 +380,7 @@ export const VaultLockScreen: React.FC<VaultLockScreenProps> = ({
                 </div>
 
                 <p className="text-sm leading-relaxed text-slate-600">
-                  We sent a verification link to your inbox. Confirm your email to enable cloud sync across devices, or start recording locally on this device right now.
+                  Confirm your email to enable cloud sync across devices. In Gmail, open the <strong>newest email at the bottom</strong> of the thread (sending a new email expires older links). If you use Gmail, you can verify instantly with Google below.
                 </p>
 
                 {authNotice && (
@@ -383,8 +408,35 @@ export const VaultLockScreen: React.FC<VaultLockScreenProps> = ({
                   <button
                     type="button"
                     disabled={isAuthLoading}
+                    onClick={handleGoogleSignIn}
+                    className="flex min-h-[44px] w-full items-center justify-center gap-2.5 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-60"
+                  >
+                    <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                      <path
+                        fill="#4285F4"
+                        d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                      />
+                      <path
+                        fill="#34A853"
+                        d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+                      />
+                      <path
+                        fill="#FBBC05"
+                        d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+                      />
+                      <path
+                        fill="#EA4335"
+                        d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+                      />
+                    </svg>
+                    Verify Instantly with Google (Gmail)
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={isAuthLoading}
                     onClick={() => onContinueLocalForUser(unverifiedUser)}
-                    className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-800 hover:bg-slate-50"
+                    className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-sm font-medium text-slate-800 hover:bg-slate-100"
                   >
                     Record Locally on Device Meanwhile
                   </button>
@@ -392,12 +444,12 @@ export const VaultLockScreen: React.FC<VaultLockScreenProps> = ({
                   <div className="flex items-center justify-between pt-2 text-xs">
                     <button
                       type="button"
-                      disabled={isAuthLoading}
+                      disabled={isAuthLoading || resendCooldown > 0}
                       onClick={handleResendVerification}
-                      className="inline-flex items-center gap-1.5 font-medium text-blue-700 hover:text-blue-800"
+                      className="inline-flex items-center gap-1.5 font-medium text-blue-700 hover:text-blue-800 disabled:text-slate-400"
                     >
                       <RefreshCw className="h-3.5 w-3.5" />
-                      Resend verification link
+                      {resendCooldown > 0 ? `Resend in ${resendCooldown}s` : 'Resend verification link'}
                     </button>
                     <button
                       type="button"

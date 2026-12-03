@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
-import { onAuthStateChanged, signOut } from 'firebase/auth';
+import { applyActionCode, onAuthStateChanged, signOut } from 'firebase/auth';
 import { FileText, Lock, LogOut, Mic, Plus, Printer, Shield } from 'lucide-react';
 import { auth } from './lib/firebase';
 import {
@@ -129,6 +129,36 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const mode = params.get('mode');
+    const oobCode = params.get('oobCode');
+
+    if (mode === 'verifyEmail' && oobCode) {
+      applyActionCode(auth, oobCode)
+        .then(async () => {
+          if (auth.currentUser) {
+            await auth.currentUser.reload();
+            await auth.currentUser.getIdToken(true);
+            setAuthUser(auth.currentUser);
+            if (auth.currentUser.emailVerified) {
+              await loadAccountWorkspace(auth.currentUser);
+            }
+          }
+        })
+        .catch(() => {
+          // Link may have already been applied once (e.g. link previewer); reload check below still unlocks
+        })
+        .finally(() => {
+          params.delete('mode');
+          params.delete('oobCode');
+          params.delete('apiKey');
+          params.delete('lang');
+          const remaining = params.toString();
+          const cleanUrl = `${window.location.pathname}${remaining ? `?${remaining}` : ''}${window.location.hash}`;
+          window.history.replaceState({}, '', cleanUrl);
+        });
+    }
+
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       setAuthUser(user);
       setAuthReady(true);
@@ -152,6 +182,45 @@ export default function App() {
 
     return () => unsubscribe();
   }, [loadAccountWorkspace]);
+
+  useEffect(() => {
+    if (!authUser || authUser.emailVerified) return;
+
+    let cancelled = false;
+    const checkVerified = async () => {
+      try {
+        await authUser.reload();
+        if (cancelled) return;
+        const fresh = auth.currentUser;
+        if (fresh?.emailVerified) {
+          await fresh.getIdToken(true);
+          setAuthUser(fresh);
+          setCryptoKey(null);
+          setSaltBase64('');
+          await loadAccountWorkspace(fresh);
+        }
+      } catch {
+        // ignore transient network errors while checking verification
+      }
+    };
+
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void checkVerified();
+      }
+    };
+
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    const intervalId = window.setInterval(checkVerified, 5000);
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+      window.clearInterval(intervalId);
+    };
+  }, [authUser, loadAccountWorkspace]);
 
   const persistImmediately = useCallback(async () => {
     const { key, salt, payload: currentPayload, user } = latestStateRef.current;

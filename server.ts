@@ -17,11 +17,16 @@ const ALLOWED_AUDIO_MIME_TYPES = new Set([
   'audio/mp4',
   'audio/ogg',
   'audio/wav',
+  'audio/x-wav',
+  'audio/wave',
   'audio/mpeg',
   'audio/mp3',
   'audio/aac',
   'audio/x-m4a',
+  'audio/m4a',
   'audio/flac',
+  'audio/3gpp',
+  'audio/amr',
 ]);
 
 function getGeminiClient(): GoogleGenAI {
@@ -31,6 +36,7 @@ function getGeminiClient(): GoogleGenAI {
   }
   return new GoogleGenAI({
     apiKey,
+    apiVersion: 'v1beta',
     httpOptions: {
       headers: {
         'User-Agent': 'aistudio-build',
@@ -42,13 +48,22 @@ function getGeminiClient(): GoogleGenAI {
 function normalizeAudioMimeType(rawMime: string): string | null {
   const base = rawMime.split(';')[0].trim().toLowerCase();
   if (ALLOWED_AUDIO_MIME_TYPES.has(base)) {
-    return base;
+    return base === 'audio/m4a' ? 'audio/mp4' : base;
   }
   return null;
 }
 
 function extractSafeErrorMessage(err: unknown): { status: number; message: string } {
-  const msg = err instanceof Error ? err.message : 'Unexpected server error';
+  let msg = err instanceof Error ? err.message : 'Unexpected server error';
+  try {
+    const parsed = JSON.parse(msg) as { error?: { code?: number; message?: string } };
+    if (parsed?.error?.message) {
+      msg = parsed.error.message;
+    }
+  } catch {
+    // non-JSON message
+  }
+
   if (msg === 'MISSING_API_KEY') {
     return {
       status: 503,
@@ -67,9 +82,104 @@ function extractSafeErrorMessage(err: unknown): { status: number; message: strin
       message: 'Rate limit reached. Please wait a moment and try again.',
     };
   }
+  if (msg.includes('503') || msg.includes('UNAVAILABLE') || msg.toLowerCase().includes('high demand')) {
+    return {
+      status: 503,
+      message: 'The AI service is momentarily busy. Please try again in a few seconds.',
+    };
+  }
+  if (msg.includes('404') || msg.includes('NOT_FOUND')) {
+    return {
+      status: 404,
+      message: msg,
+    };
+  }
   return {
     status: 500,
     message: msg,
+  };
+}
+
+async function callWithRetry<T>(fn: () => Promise<T>, retries = 2): Promise<T> {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      const msg = err instanceof Error ? err.message : '';
+      const isTransient =
+        msg.includes('503') ||
+        msg.includes('UNAVAILABLE') ||
+        msg.toLowerCase().includes('high demand') ||
+        msg.includes('429');
+      if (!isTransient || attempt === retries) {
+        throw err;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 800 * (attempt + 1)));
+    }
+  }
+  throw lastErr;
+}
+
+function describeLanguageInstruction(language?: string): {
+  transcribeInstruction: string;
+  formatInstruction: string;
+} {
+  const code = (language || '').trim().toLowerCase();
+  if (code.startsWith('ur')) {
+    return {
+      transcribeInstruction:
+        'Transcribe the spoken audio strictly in Urdu (اردو) using standard Urdu Perso-Arabic script (نستعلیق/عربی رسم الخط). Never translate into English and never write Roman Urdu. Use proper Urdu punctuation (۔ ، ؟).',
+      formatInstruction:
+        'Keep the entire output strictly in Urdu (اردو) Perso-Arabic script. Never translate Urdu into English or Roman transliteration. Use clean Urdu punctuation (۔ ، ؟) and natural paragraph breaks.',
+    };
+  }
+  if (code.startsWith('ar')) {
+    return {
+      transcribeInstruction:
+        'Transcribe the spoken audio strictly in Arabic (العربية) using standard Arabic script. Do NOT translate into English. Include natural Arabic punctuation.',
+      formatInstruction:
+        'Keep the entire output strictly in Arabic (العربية) script. Never translate into English.',
+    };
+  }
+  if (code.startsWith('hi')) {
+    return {
+      transcribeInstruction:
+        'Transcribe the spoken audio strictly in Hindi (हिन्दी) using Devanagari script. Do NOT translate into English or Hinglish. Include natural punctuation.',
+      formatInstruction:
+        'Keep the entire output strictly in Hindi (हिन्दी) Devanagari script. Never translate into English.',
+    };
+  }
+  if (code.startsWith('es')) {
+    return {
+      transcribeInstruction:
+        'Transcribe the spoken audio strictly in Spanish (Español) with natural punctuation and sentence boundaries. Do NOT translate.',
+      formatInstruction:
+        'Keep the entire output strictly in Spanish (Español). Never translate into English.',
+    };
+  }
+  if (code.startsWith('fr')) {
+    return {
+      transcribeInstruction:
+        'Transcribe the spoken audio strictly in French (Français) with natural punctuation and sentence boundaries. Do NOT translate.',
+      formatInstruction:
+        'Keep the entire output strictly in French (Français). Never translate into English.',
+    };
+  }
+  if (code.startsWith('en')) {
+    return {
+      transcribeInstruction:
+        'Transcribe the spoken audio in English with natural punctuation and sentence boundaries.',
+      formatInstruction:
+        'Write cleanly in English matching the dictated voice.',
+    };
+  }
+  return {
+    transcribeInstruction:
+      'Transcribe the spoken audio accurately in the exact language and native script spoken (such as English, Urdu اردو, Arabic, Hindi, etc.), without translating it into another language. Include natural punctuation and sentence boundaries.',
+    formatInstruction:
+      'Preserve the exact language and native script of the dictated speech (for example, keep Urdu in Urdu script, Arabic in Arabic script, English in English). Never translate into another language.',
   };
 }
 
@@ -78,6 +188,7 @@ async function formatIntoBookProse(
   rawText: string,
   options: {
     style?: string;
+    language?: string;
     bookTitle?: string;
     chapterTitle?: string;
     previousContext?: string;
@@ -91,7 +202,9 @@ async function formatIntoBookProse(
       ? 'Preserve the intimate first-person memoir voice, warm cadence, and natural reflection.'
       : options.style === 'clean'
         ? 'Lightly clean punctuation, capitalization, and paragraph breaks while keeping nearly word-for-word fidelity.'
-        : 'Format as polished literary book prose: remove verbal filler (um, uh, like-stumbles), add natural paragraph breaks, proper dialogue quotation marks, and clear punctuation while faithfully preserving every idea, detail, and the author’s voice.';
+        : 'Format as polished literary book prose: remove verbal filler, add natural paragraph breaks, proper dialogue quotation marks, and clear punctuation while faithfully preserving every idea, detail, and the author’s voice.';
+
+  const { formatInstruction } = describeLanguageInstruction(options.language);
 
   const contextSnippet = options.previousContext
     ? `\nRecent ending of the chapter for continuity (do NOT repeat this text, only match tone and flow):\n"""${options.previousContext.slice(-400)}"""\n`
@@ -111,7 +224,7 @@ async function formatIntoBookProse(
     ],
     config: {
       thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-      systemInstruction: `You are an expert book editor converting an author's voice dictation into clean manuscript prose. ${styleGuide} Output ONLY the formatted book paragraphs ready to insert into the chapter—no preamble, no commentary, no markdown headings, and no extra fabricated events.`,
+      systemInstruction: `You are an expert book editor converting an author's voice dictation into clean manuscript prose. ${styleGuide} ${formatInstruction} Output ONLY the formatted book paragraphs ready to insert into the chapter—no preamble, no commentary, no markdown headings, and no extra fabricated events.`,
     },
   });
 
@@ -129,7 +242,7 @@ async function startServer() {
 
   app.post('/api/transcribe', async (req, res) => {
     try {
-      const { audioBase64, mimeType, mode, bookTitle, chapterTitle, previousContext } = req.body ?? {};
+      const { audioBase64, mimeType, mode, language, bookTitle, chapterTitle, previousContext } = req.body ?? {};
 
       if (typeof audioBase64 !== 'string' || audioBase64.length === 0) {
         return res.status(400).json({ error: 'Audio recording data is required.' });
@@ -144,23 +257,27 @@ async function startServer() {
       }
 
       const ai = getGeminiClient();
+      const safeLanguage = typeof language === 'string' ? language : undefined;
+      const { transcribeInstruction } = describeLanguageInstruction(safeLanguage);
 
-      const transcribeResponse = await ai.models.generateContent({
-        model: 'gemini-3.5-transcribe',
-        contents: {
-          parts: [
-            {
-              inlineData: {
-                mimeType: safeMime,
-                data: audioBase64,
+      const transcribeResponse = await callWithRetry(() =>
+        ai.models.generateContent({
+          model: 'gemini-3.5-transcribe',
+          contents: {
+            parts: [
+              {
+                inlineData: {
+                  mimeType: safeMime,
+                  data: audioBase64,
+                },
               },
-            },
-            {
-              text: 'Transcribe the spoken audio accurately with natural punctuation and sentence boundaries.',
-            },
-          ],
-        },
-      });
+              {
+                text: transcribeInstruction,
+              },
+            ],
+          },
+        })
+      );
 
       const rawTranscript = (transcribeResponse.text ?? '').trim();
       if (!rawTranscript) {
@@ -171,12 +288,20 @@ async function startServer() {
         return res.json({ rawTranscript, formattedText: rawTranscript });
       }
 
-      const formattedText = await formatIntoBookProse(ai, rawTranscript, {
-        style: typeof mode === 'string' ? mode : 'book',
-        bookTitle: typeof bookTitle === 'string' ? bookTitle : undefined,
-        chapterTitle: typeof chapterTitle === 'string' ? chapterTitle : undefined,
-        previousContext: typeof previousContext === 'string' ? previousContext : undefined,
-      });
+      let formattedText = rawTranscript;
+      try {
+        formattedText = await callWithRetry(() =>
+          formatIntoBookProse(ai, rawTranscript, {
+            style: typeof mode === 'string' ? mode : 'book',
+            language: safeLanguage,
+            bookTitle: typeof bookTitle === 'string' ? bookTitle : undefined,
+            chapterTitle: typeof chapterTitle === 'string' ? chapterTitle : undefined,
+            previousContext: typeof previousContext === 'string' ? previousContext : undefined,
+          })
+        );
+      } catch {
+        formattedText = rawTranscript;
+      }
 
       return res.json({ rawTranscript, formattedText });
     } catch (err) {
@@ -187,7 +312,7 @@ async function startServer() {
 
   app.post('/api/format-prose', async (req, res) => {
     try {
-      const { rawText, style, bookTitle, chapterTitle, previousContext } = req.body ?? {};
+      const { rawText, style, language, bookTitle, chapterTitle, previousContext } = req.body ?? {};
       if (typeof rawText !== 'string' || !rawText.trim()) {
         return res.status(400).json({ error: 'Text content is required.' });
       }
@@ -196,12 +321,15 @@ async function startServer() {
       }
 
       const ai = getGeminiClient();
-      const formattedText = await formatIntoBookProse(ai, rawText, {
-        style: typeof style === 'string' ? style : 'book',
-        bookTitle: typeof bookTitle === 'string' ? bookTitle : undefined,
-        chapterTitle: typeof chapterTitle === 'string' ? chapterTitle : undefined,
-        previousContext: typeof previousContext === 'string' ? previousContext : undefined,
-      });
+      const formattedText = await callWithRetry(() =>
+        formatIntoBookProse(ai, rawText, {
+          style: typeof style === 'string' ? style : 'book',
+          language: typeof language === 'string' ? language : undefined,
+          bookTitle: typeof bookTitle === 'string' ? bookTitle : undefined,
+          chapterTitle: typeof chapterTitle === 'string' ? chapterTitle : undefined,
+          previousContext: typeof previousContext === 'string' ? previousContext : undefined,
+        })
+      );
 
       return res.json({ formattedText });
     } catch (err) {

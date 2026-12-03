@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
   FileAudio,
+  Languages,
   Mic,
   Pause,
   Play,
@@ -11,7 +12,7 @@ import {
   Wand2,
 } from 'lucide-react';
 import type { Book, Chapter, DictationStyle } from '../types/book';
-import { countWords } from '../types/book';
+import { containsRtlScript, countWords, DICTATION_LANGUAGES } from '../types/book';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 
 interface SpeechRecognitionAlternativeLike {
@@ -89,8 +90,27 @@ export const RecordStudio: React.FC<RecordStudioProps> = ({
   const isOnline = useOnlineStatus();
 
   const [dictationStyle, setDictationStyle] = useState<DictationStyle>('book');
+  const [inputLanguage, setInputLanguage] = useState<string>(() => {
+    try {
+      return localStorage.getItem('voice2text_input_language') || 'en-US';
+    } catch {
+      return 'en-US';
+    }
+  });
   const [recordingState, setRecordingState] = useState<'idle' | 'recording' | 'paused'>('idle');
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
+
+  const selectedLanguageObj =
+    DICTATION_LANGUAGES.find((l) => l.code === inputLanguage) ?? DICTATION_LANGUAGES[0];
+
+  const handleLanguageChange = (code: string) => {
+    setInputLanguage(code);
+    try {
+      localStorage.setItem('voice2text_input_language', code);
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   // Live SpeechRecognition interim + final transcript
   const [liveFinalTranscript, setLiveFinalTranscript] = useState('');
@@ -211,7 +231,7 @@ export const RecordStudio: React.FC<RecordStudioProps> = ({
       const rec = new SpeechRec();
       rec.continuous = true;
       rec.interimResults = true;
-      rec.lang = navigator.language || 'en-US';
+      rec.lang = inputLanguage === 'auto' ? navigator.language || 'en-US' : inputLanguage;
 
       rec.onresult = (event) => {
         let finalChunk = '';
@@ -347,6 +367,7 @@ export const RecordStudio: React.FC<RecordStudioProps> = ({
           audioBase64: base64,
           mimeType,
           mode: dictationStyle,
+          language: inputLanguage,
           bookTitle: book.title,
           chapterTitle: `Chapter ${chapter.number}: ${chapter.title}`,
           previousContext: chapter.content.slice(-500),
@@ -380,6 +401,7 @@ export const RecordStudio: React.FC<RecordStudioProps> = ({
         setDraftText((prev) => (prev ? `${prev}\n\n${fallbackText.trim()}` : fallbackText.trim()));
         setStatusMessage(`Cloud transcription unavailable (${msg}). Kept your on-device live transcript.`);
       } else {
+        setStatusMessage(null);
         setErrorMessage(msg);
       }
     } finally {
@@ -440,6 +462,7 @@ export const RecordStudio: React.FC<RecordStudioProps> = ({
         body: JSON.stringify({
           rawText: sourceText,
           style: targetStyle,
+          language: inputLanguage,
           bookTitle: book.title,
           chapterTitle: `Chapter ${chapter.number}: ${chapter.title}`,
           previousContext: chapter.content.slice(-500),
@@ -544,7 +567,7 @@ export const RecordStudio: React.FC<RecordStudioProps> = ({
 
       {/* Main Recording Console */}
       <section className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-8">
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <div>
             <h2 className="font-display text-xl font-semibold text-slate-900">
               Voice Dictation Studio
@@ -554,29 +577,49 @@ export const RecordStudio: React.FC<RecordStudioProps> = ({
             </p>
           </div>
 
-          {/* Formatting Style Segmented Control */}
-          <div className="inline-flex rounded-xl bg-slate-100 p-1 self-start sm:self-auto" role="group" aria-label="Writing style">
-            {(
-              [
-                { id: 'book', label: 'Book Prose' },
-                { id: 'memoir', label: 'Memoir' },
-                { id: 'clean', label: 'Clean' },
-                { id: 'verbatim', label: 'Verbatim' },
-              ] as const
-            ).map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setDictationStyle(opt.id)}
-                className={`min-h-[36px] rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  dictationStyle === opt.id
-                    ? 'bg-white text-slate-900 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
+          <div className="flex flex-wrap items-center gap-2.5 self-start lg:self-auto">
+            {/* Input Language Selector */}
+            <label className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 focus-within:border-blue-700 focus-within:bg-white">
+              <Languages className="h-3.5 w-3.5 shrink-0 text-blue-700" />
+              <select
+                aria-label="Spoken input language"
+                value={inputLanguage}
+                disabled={recordingState !== 'idle'}
+                onChange={(e) => handleLanguageChange(e.target.value)}
+                className="bg-transparent text-xs font-semibold text-slate-800 focus:outline-none disabled:opacity-60"
               >
-                {opt.label}
-              </button>
-            ))}
+                {DICTATION_LANGUAGES.map((lang) => (
+                  <option key={lang.code} value={lang.code}>
+                    {lang.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            {/* Formatting Style Segmented Control */}
+            <div className="inline-flex rounded-xl bg-slate-100 p-1" role="group" aria-label="Writing style">
+              {(
+                [
+                  { id: 'book', label: 'Book Prose' },
+                  { id: 'memoir', label: 'Memoir' },
+                  { id: 'clean', label: 'Clean' },
+                  { id: 'verbatim', label: 'Verbatim' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setDictationStyle(opt.id)}
+                  className={`min-h-[36px] rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    dictationStyle === opt.id
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
@@ -620,7 +663,18 @@ export const RecordStudio: React.FC<RecordStudioProps> = ({
           {(liveFinalTranscript || liveInterimTranscript) && (
             <div className="mt-4 rounded-xl border border-slate-200 bg-white p-3.5 text-sm leading-relaxed text-slate-700">
               <p className="mb-1 text-xs font-medium text-slate-400">Live Speech Preview</p>
-              <p>
+              <p
+                dir={
+                  selectedLanguageObj.isRtl || containsRtlScript(liveFinalTranscript + liveInterimTranscript)
+                    ? 'rtl'
+                    : 'ltr'
+                }
+                className={
+                  selectedLanguageObj.isRtl || containsRtlScript(liveFinalTranscript + liveInterimTranscript)
+                    ? 'font-display leading-[2.1] text-right'
+                    : undefined
+                }
+              >
                 {liveFinalTranscript}{' '}
                 <span className="text-slate-400">{liveInterimTranscript}</span>
               </p>
@@ -744,8 +798,19 @@ export const RecordStudio: React.FC<RecordStudioProps> = ({
             value={draftText}
             onChange={(e) => setDraftText(e.target.value)}
             rows={8}
-            placeholder={isTranscribing ? 'Transcribing audio recording...' : 'Your converted book text will appear here...'}
-            className="mt-4 w-full rounded-xl border border-slate-200 bg-slate-50 p-4 font-display text-base leading-relaxed text-slate-900 focus:border-blue-700 focus:bg-white focus:outline-none"
+            dir={selectedLanguageObj.isRtl || containsRtlScript(draftText) ? 'rtl' : 'ltr'}
+            placeholder={
+              isTranscribing
+                ? 'Transcribing audio recording...'
+                : selectedLanguageObj.code.startsWith('ur')
+                  ? 'آپ کی اردو تحریر یہاں ظاہر ہوگی...'
+                  : 'Your converted book text will appear here...'
+            }
+            className={`mt-4 w-full rounded-xl border border-slate-200 bg-slate-50 p-4 font-display text-base text-slate-900 focus:border-blue-700 focus:bg-white focus:outline-none ${
+              selectedLanguageObj.isRtl || containsRtlScript(draftText)
+                ? 'text-right leading-[2.15]'
+                : 'leading-relaxed'
+            }`}
           />
 
           <div className="mt-4 flex flex-wrap items-center justify-between gap-3">

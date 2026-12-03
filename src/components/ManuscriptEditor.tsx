@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { ArrowDown, ArrowUp, BookOpen, Plus, Printer, Trash2, Wand2 } from 'lucide-react';
 import type { Book, Chapter, PageFormat } from '../types/book';
-import { countWords } from '../types/book';
+import { containsRtlScript, countWords } from '../types/book';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 
 interface ManuscriptEditorProps {
@@ -50,6 +50,7 @@ export const ManuscriptEditor: React.FC<ManuscriptEditorProps> = ({
         body: JSON.stringify({
           rawText: chapter.content,
           style: 'book',
+          language: containsRtlScript(chapter.content) ? 'auto' : undefined,
           bookTitle: book.title,
           chapterTitle: `Chapter ${chapter.number}: ${chapter.title}`,
         }),
@@ -97,6 +98,7 @@ export const ManuscriptEditor: React.FC<ManuscriptEditorProps> = ({
             <input
               id="edit-book-title"
               type="text"
+              dir="auto"
               value={book.title}
               onChange={(e) => onUpdateBookMeta({ title: e.target.value })}
               placeholder="Title of your book"
@@ -213,6 +215,7 @@ export const ManuscriptEditor: React.FC<ManuscriptEditorProps> = ({
               <input
                 id="edit-chapter-title"
                 type="text"
+                dir="auto"
                 value={chapter.title}
                 onChange={(e) => onUpdateChapterMeta(chapter.id, { title: e.target.value })}
                 placeholder="Enter chapter title"
@@ -318,8 +321,11 @@ export const ManuscriptEditor: React.FC<ManuscriptEditorProps> = ({
           value={chapter.content}
           onChange={(e) => onUpdateChapterContent(chapter.id, e.target.value)}
           rows={16}
+          dir={containsRtlScript(chapter.content) ? 'rtl' : 'ltr'}
           placeholder={`Begin typing or record your voice for Chapter ${chapter.number}: ${chapter.title || 'Untitled'}...\n\nSeparate paragraphs with a blank line for clean book pagination.`}
-          className="mt-4 min-h-[360px] w-full rounded-xl border border-slate-200 bg-slate-50/70 p-4 sm:p-6 font-display text-base sm:text-[17px] leading-[1.75] text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:bg-white focus:outline-none"
+          className={`mt-4 min-h-[360px] w-full rounded-xl border border-slate-200 bg-slate-50/70 p-4 sm:p-6 font-display text-base sm:text-[17px] text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:bg-white focus:outline-none ${
+            containsRtlScript(chapter.content) ? 'text-right leading-[2.2]' : 'leading-[1.75]'
+          }`}
         />
 
         {chapter.content.trim().length === 0 && (

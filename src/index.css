@@ -2,8 +2,8 @@
 
 @layer base {
   :root {
-    --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
-    --font-display: 'Fraunces', Georgia, serif;
+    --font-sans: 'Plus Jakarta Sans', 'Noto Naskh Arabic', system-ui, -apple-system, sans-serif;
+    --font-display: 'Fraunces', 'Noto Nastaliq Urdu', 'Noto Naskh Arabic', Georgia, serif;
     --font-mono: 'JetBrains Mono', ui-monospace, monospace;
   }
 
@@ -39,6 +39,13 @@
   line-height: 1.68;
   text-align: justify;
   hyphens: auto;
+}
+
+.rtl-book-prose {
+  direction: rtl;
+  text-align: right;
+  line-height: 2.25;
+  hyphens: none;
 }
 
 /* Native Android / Browser Print Isolation */

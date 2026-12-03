@@ -2,6 +2,27 @@ export type PageFormat = 'trade' | 'a5' | 'letter';
 
 export type DictationStyle = 'book' | 'memoir' | 'clean' | 'verbatim';
 
+export interface DictationLanguageOption {
+  code: string;
+  label: string;
+  isRtl: boolean;
+}
+
+export const DICTATION_LANGUAGES: DictationLanguageOption[] = [
+  { code: 'en-US', label: 'English (US)', isRtl: false },
+  { code: 'en-GB', label: 'English (UK)', isRtl: false },
+  { code: 'ur-PK', label: 'Urdu (اردو)', isRtl: true },
+  { code: 'ar-SA', label: 'Arabic (العربية)', isRtl: true },
+  { code: 'hi-IN', label: 'Hindi (हिन्दी)', isRtl: false },
+  { code: 'es-ES', label: 'Spanish (Español)', isRtl: false },
+  { code: 'fr-FR', label: 'French (Français)', isRtl: false },
+  { code: 'auto', label: 'Auto-Detect Spoken Language', isRtl: false },
+];
+
+export function containsRtlScript(text: string): boolean {
+  return /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/.test(text);
+}
+
 export interface Chapter {
   id: string;
   number: number;

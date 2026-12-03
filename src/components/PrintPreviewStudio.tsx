@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, Download, Maximize2, Printer, X } from 'lucide-react';
 import type { Book, PaginatedBookPage } from '../types/book';
+import { containsRtlScript } from '../types/book';
 import { paginateBook, parsePageRange } from '../lib/pagination';
 
 interface PrintPreviewStudioProps {
@@ -105,6 +106,7 @@ export const PrintPreviewStudio: React.FC<PrintPreviewStudioProps> = ({
             Manuscript Edition
           </p>
           <h1
+            dir="auto"
             className={`mt-6 font-display font-semibold tracking-tight text-slate-900 [text-wrap:balance] ${
               isPrintSheet ? 'text-4xl' : 'text-2xl'
             }`}
@@ -112,12 +114,12 @@ export const PrintPreviewStudio: React.FC<PrintPreviewStudioProps> = ({
             {page.bookTitle}
           </h1>
           {page.subtitle && (
-            <p className={`mt-3 font-display italic text-slate-600 ${isPrintSheet ? 'text-xl' : 'text-sm'}`}>
+            <p dir="auto" className={`mt-3 font-display italic text-slate-600 ${isPrintSheet ? 'text-xl' : 'text-sm'}`}>
               {page.subtitle}
             </p>
           )}
           <div className="my-8 h-px w-16 bg-slate-300" />
-          <p className={`font-display text-slate-800 ${isPrintSheet ? 'text-lg' : 'text-sm'}`}>
+          <p dir="auto" className={`font-display text-slate-800 ${isPrintSheet ? 'text-lg' : 'text-sm'}`}>
             {page.author}
           </p>
         </div>
@@ -141,6 +143,7 @@ export const PrintPreviewStudio: React.FC<PrintPreviewStudioProps> = ({
                 Chapter {page.chapterNumber}
               </p>
               <h2
+                dir="auto"
                 className={`mt-1.5 font-display font-semibold text-slate-900 [text-wrap:balance] ${
                   isPrintSheet ? 'text-2xl' : 'text-lg'
                 }`}
@@ -156,11 +159,24 @@ export const PrintPreviewStudio: React.FC<PrintPreviewStudioProps> = ({
             </p>
           ) : (
             <div className={`book-page-prose space-y-3 text-slate-800 ${isPrintSheet ? 'text-[11.5pt]' : 'text-[12.5px]'}`}>
-              {page.paragraphs.map((para, idx) => (
-                <p key={idx} className={idx > 0 || page.kind === 'chapter-body' ? 'indent-5' : ''}>
-                  {para}
-                </p>
-              ))}
+              {page.paragraphs.map((para, idx) => {
+                const isRtl = containsRtlScript(para);
+                return (
+                  <p
+                    key={idx}
+                    dir={isRtl ? 'rtl' : 'ltr'}
+                    className={
+                      isRtl
+                        ? 'rtl-book-prose'
+                        : idx > 0 || page.kind === 'chapter-body'
+                          ? 'indent-5'
+                          : ''
+                    }
+                  >
+                    {para}
+                  </p>
+                );
+              })}
             </div>
           )}
         </div>
