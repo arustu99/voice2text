@@ -7,7 +7,7 @@ interface PWAInstallButtonProps {
 }
 
 export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'compact' }) => {
-  const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
+  const { isInstallable, isInstalled, isIOS, isAndroid, install } = usePWAInstall();
   const [showGuide, setShowGuide] = useState(false);
 
   if (isInstalled) {
@@ -40,7 +40,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'c
     );
   }
 
-  if (isIOS || variant === 'card') {
+  if (isIOS || isAndroid || variant === 'card') {
     return (
       <>
         <button
@@ -53,7 +53,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'c
           }
         >
           <Smartphone className="h-3.5 w-3.5" />
-          Add to Home Screen
+          Install on Android
         </button>
 
         {showGuide && (
@@ -61,7 +61,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'c
             <div className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-6 shadow-xl">
               <div className="flex items-start justify-between gap-4">
                 <h3 className="font-display text-lg font-semibold text-slate-900">
-                  Install FolioVoice on Mobile
+                  Install Voice2Text on Mobile
                 </h3>
                 <button
                   type="button"
@@ -76,13 +76,13 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'c
                 <ol className="mt-3 space-y-2 text-sm text-slate-600">
                   <li>1. Tap the <strong>Share</strong> icon in Safari’s toolbar.</li>
                   <li>2. Scroll down and select <strong>Add to Home Screen</strong>.</li>
-                  <li>3. Launch FolioVoice anytime—your encrypted books stay saved offline.</li>
+                  <li>3. Launch Voice2Text anytime—your encrypted books stay saved offline.</li>
                 </ol>
               ) : (
                 <ol className="mt-3 space-y-2 text-sm text-slate-600">
-                  <li>1. Open your Android Chrome menu (<strong>⋮</strong>) at the top right.</li>
-                  <li>2. Tap <strong>Add to Home screen</strong> or <strong>Install app</strong>.</li>
-                  <li>3. Your encrypted voice vault will launch fullscreen and work offline.</li>
+                  <li>1. Open the app URL directly in <strong>Android Chrome</strong> (not inside a preview frame).</li>
+                  <li>2. Tap Chrome’s menu (<strong>⋮</strong>) at the top right and select <strong>Install app</strong> or <strong>Add to Home screen</strong>.</li>
+                  <li>3. Launch Voice2Text from your home screen—it opens fullscreen and saves encrypted books offline.</li>
                 </ol>
               )}
               <button

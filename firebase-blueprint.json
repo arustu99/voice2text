@@ -1,0 +1,225 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Account metadata and active manuscript pointer for a signed-in author.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the account owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Author display name.",
+          "maxLength": 120
+        },
+        "activeBookId": {
+          "type": "string",
+          "description": "Currently active book ID.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]*$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was last updated."
+        }
+      },
+      "required": ["uid", "displayName", "activeBookId", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Isolated private PII record for the user's verified email address.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the account owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified account email address.",
+          "maxLength": 254
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when PII was updated."
+        }
+      },
+      "required": ["uid", "email", "updatedAt"]
+    },
+    "Book": {
+      "title": "Book",
+      "description": "A voice-dictated manuscript owned by an authenticated author.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique book identifier.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the book owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Book title.",
+          "maxLength": 200
+        },
+        "subtitle": {
+          "type": "string",
+          "description": "Optional subtitle printed on the title page.",
+          "maxLength": 300
+        },
+        "author": {
+          "type": "string",
+          "description": "Author name printed on the title page.",
+          "maxLength": 150
+        },
+        "pageFormat": {
+          "type": "string",
+          "enum": ["trade", "a5", "letter"],
+          "description": "Print pagination size format."
+        },
+        "activeChapterId": {
+          "type": "string",
+          "description": "Currently selected chapter ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the book was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the book was last modified."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "title",
+        "subtitle",
+        "author",
+        "pageFormat",
+        "activeChapterId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Chapter": {
+      "title": "Chapter",
+      "description": "An individual book chapter belonging to a parent Book.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique chapter identifier.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the chapter owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "bookId": {
+          "type": "string",
+          "description": "Parent book identifier.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "number": {
+          "type": "integer",
+          "description": "Display chapter number."
+        },
+        "order": {
+          "type": "integer",
+          "description": "Sort position within the book."
+        },
+        "title": {
+          "type": "string",
+          "description": "Chapter title.",
+          "maxLength": 200
+        },
+        "content": {
+          "type": "string",
+          "description": "Formatted manuscript text for this chapter.",
+          "maxLength": 500000
+        },
+        "recordingSessions": {
+          "type": "integer",
+          "description": "Count of voice dictation sessions appended to this chapter."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the chapter was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the chapter was last updated."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "bookId",
+        "number",
+        "order",
+        "title",
+        "content",
+        "recordingSessions",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user account root storing display name and active book pointer."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Isolated PII document storing the user's verified email."
+    },
+    "/users/{userId}/books/{bookId}": {
+      "schema": { "$ref": "#/entities/Book" },
+      "description": "Manuscripts owned by the user."
+    },
+    "/users/{userId}/books/{bookId}/chapters/{chapterId}": {
+      "schema": { "$ref": "#/entities/Chapter" },
+      "description": "Chapters belonging to a user's manuscript."
+    }
+  }
+}

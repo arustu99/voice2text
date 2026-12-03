@@ -1,8 +1,9 @@
 import type { VaultPayload } from '../types/book';
 
 const DB_NAME = 'foliovoice_encrypted_vault_db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_NAME = 'vaults';
+const KEY_STORE_NAME = 'device_keys';
 const PRIMARY_KEY = 'primary_vault';
 const PBKDF2_ITERATIONS = 310000;
 
@@ -45,30 +46,33 @@ function openVaultDB(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains(STORE_NAME)) {
         db.createObjectStore(STORE_NAME);
       }
+      if (!db.objectStoreNames.contains(KEY_STORE_NAME)) {
+        db.createObjectStore(KEY_STORE_NAME);
+      }
     };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error ?? new Error('Unable to open encrypted local database.'));
   });
 }
 
-async function readRecordFromDB(): Promise<EncryptedVaultRecord | null> {
+async function readRecordFromDB(recordKey = PRIMARY_KEY): Promise<EncryptedVaultRecord | null> {
   const db = await openVaultDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, 'readonly');
     const store = tx.objectStore(STORE_NAME);
-    const req = store.get(PRIMARY_KEY);
+    const req = store.get(recordKey);
     req.onsuccess = () => resolve((req.result as EncryptedVaultRecord | undefined) ?? null);
     req.onerror = () => reject(req.error ?? new Error('Failed to read encrypted vault.'));
     tx.oncomplete = () => db.close();
   });
 }
 
-async function writeRecordToDB(record: EncryptedVaultRecord): Promise<void> {
+async function writeRecordToDB(record: EncryptedVaultRecord, recordKey = PRIMARY_KEY): Promise<void> {
   const db = await openVaultDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, 'readwrite');
     const store = tx.objectStore(STORE_NAME);
-    const req = store.put(record, PRIMARY_KEY);
+    const req = store.put(record, recordKey);
     req.onsuccess = () => resolve();
     req.onerror = () => reject(req.error ?? new Error('Failed to persist encrypted vault.'));
     tx.oncomplete = () => db.close();
@@ -240,4 +244,70 @@ export async function importEncryptedVaultRecord(
   const payload = await decryptRecord(key, parsed);
   await writeRecordToDB(parsed);
   return { key, saltBase64: parsed.saltBase64, payload };
+}
+
+async function getOrCreateDeviceAccountKey(uid: string): Promise<CryptoKey> {
+  const db = await openVaultDB();
+  const existingKey = await new Promise<CryptoKey | null>((resolve, reject) => {
+    const tx = db.transaction(KEY_STORE_NAME, 'readonly');
+    const req = tx.objectStore(KEY_STORE_NAME).get(uid);
+    req.onsuccess = () => resolve((req.result as CryptoKey | undefined) ?? null);
+    req.onerror = () => reject(req.error ?? new Error('Failed to read local device key.'));
+    tx.oncomplete = () => db.close();
+  });
+
+  if (existingKey) return existingKey;
+
+  const newKey = await crypto.subtle.generateKey(
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt']
+  );
+
+  const dbWrite = await openVaultDB();
+  await new Promise<void>((resolve, reject) => {
+    const tx = dbWrite.transaction(KEY_STORE_NAME, 'readwrite');
+    const req = tx.objectStore(KEY_STORE_NAME).put(newKey, uid);
+    req.onsuccess = () => resolve();
+    req.onerror = () => reject(req.error ?? new Error('Failed to store local device key.'));
+    tx.oncomplete = () => dbWrite.close();
+  });
+
+  return newKey;
+}
+
+export async function saveAccountEncryptedCache(uid: string, payload: VaultPayload): Promise<number> {
+  const key = await getOrCreateDeviceAccountKey(uid);
+  const record = await encryptPayload(key, 'device-bound', payload);
+  await writeRecordToDB(record, `account_${uid}`);
+  return new Blob([JSON.stringify(record)]).size;
+}
+
+export async function loadAccountEncryptedCache(uid: string): Promise<VaultPayload | null> {
+  const record = await readRecordFromDB(`account_${uid}`);
+  if (!record) return null;
+  try {
+    const key = await getOrCreateDeviceAccountKey(uid);
+    return await decryptRecord(key, record);
+  } catch {
+    return null;
+  }
+}
+
+export async function getAccountCacheByteSize(uid: string): Promise<number> {
+  const record = await readRecordFromDB(`account_${uid}`);
+  if (!record) return 0;
+  return new Blob([JSON.stringify(record)]).size;
+}
+
+export async function createEncryptedBackupJson(
+  passphrase: string,
+  payload: VaultPayload
+): Promise<string> {
+  const salt = new Uint8Array(new ArrayBuffer(16));
+  crypto.getRandomValues(salt);
+  const saltBase64 = bytesToBase64(salt);
+  const key = await deriveAesKey(passphrase, salt, PBKDF2_ITERATIONS);
+  const record = await encryptPayload(key, saltBase64, payload);
+  return JSON.stringify(record, null, 2);
 }

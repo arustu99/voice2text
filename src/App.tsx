@@ -1,6 +1,26 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BookOpen, FileText, Lock, Mic, Plus, Printer, Shield } from 'lucide-react';
-import { getVaultStatus, saveEncryptedVault } from './lib/cryptoVault';
+import type { User } from 'firebase/auth';
+import { onAuthStateChanged, signOut } from 'firebase/auth';
+import { FileText, Lock, LogOut, Mic, Plus, Printer, Shield } from 'lucide-react';
+import { auth } from './lib/firebase';
+import {
+  getVaultStatus,
+  loadAccountEncryptedCache,
+  saveAccountEncryptedCache,
+  saveEncryptedVault,
+} from './lib/cryptoVault';
+import {
+  ensureAndLoadCloudLibrary,
+  syncActiveBookSelection,
+  syncBookFields,
+  syncChapterContent,
+  syncChapterMeta,
+  syncChapterOrder,
+  syncCreateBook,
+  syncCreateChapter,
+  syncDeleteBook,
+  syncDeleteChapter,
+} from './lib/firestoreBooks';
 import type { Book, Chapter, VaultPayload } from './types/book';
 import { countWords, createStarterBook } from './types/book';
 import { VaultLockScreen } from './components/VaultLockScreen';
@@ -16,12 +36,19 @@ type ActiveTab = 'record' | 'edit' | 'print' | 'vault';
 export default function App() {
   const isOnline = useOnlineStatus();
 
-  // Boot check for existing encrypted IndexedDB vault
+  // Boot & Firebase auth readiness
   const [bootChecked, setBootChecked] = useState(false);
+  const [authReady, setAuthReady] = useState(false);
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [allowUnverifiedLocal, setAllowUnverifiedLocal] = useState(false);
+  const [accountLoading, setAccountLoading] = useState(false);
+  const [accountError, setAccountError] = useState<string | null>(null);
+
+  // Local passphrase vault status
   const [vaultExists, setVaultExists] = useState(false);
   const [lastUpdatedAt, setLastUpdatedAt] = useState<number | undefined>(undefined);
 
-  // In-memory decryption key & unlocked state (never written to localStorage/sessionStorage)
+  // Unlocked state (either Firebase account OR local passphrase key)
   const [cryptoKey, setCryptoKey] = useState<CryptoKey | null>(null);
   const [saltBase64, setSaltBase64] = useState<string>('');
   const [payload, setPayload] = useState<VaultPayload | null>(null);
@@ -30,15 +57,19 @@ export default function App() {
   const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | 'error'>('saved');
 
   const saveTimerRef = useRef<number | null>(null);
+  const cloudTimersRef = useRef<Map<string, number>>(new Map());
   const latestStateRef = useRef<{
     key: CryptoKey | null;
     salt: string;
     payload: VaultPayload | null;
-  }>({ key: null, salt: '', payload: null });
+    user: User | null;
+  }>({ key: null, salt: '', payload: null, user: null });
+
+  const cloudSyncEnabled = Boolean(authUser && authUser.emailVerified && isOnline);
 
   useEffect(() => {
-    latestStateRef.current = { key: cryptoKey, salt: saltBase64, payload };
-  }, [cryptoKey, saltBase64, payload]);
+    latestStateRef.current = { key: cryptoKey, salt: saltBase64, payload, user: authUser };
+  }, [cryptoKey, saltBase64, payload, authUser]);
 
   useEffect(() => {
     getVaultStatus()
@@ -49,9 +80,90 @@ export default function App() {
       .finally(() => setBootChecked(true));
   }, []);
 
+  const loadAccountWorkspace = useCallback(async (user: User, forceLocalOnly = false) => {
+    setAccountLoading(true);
+    setAccountError(null);
+    try {
+      if (!forceLocalOnly && user.emailVerified && navigator.onLine) {
+        const cloudPayload = await ensureAndLoadCloudLibrary(user);
+        await saveAccountEncryptedCache(user.uid, cloudPayload);
+        setPayload(cloudPayload);
+        setLastUpdatedAt(cloudPayload.updatedAt);
+        setSaveStatus('saved');
+      } else {
+        let localCache = await loadAccountEncryptedCache(user.uid);
+        if (!localCache) {
+          const starter = createStarterBook();
+          if (user.displayName) starter.author = user.displayName;
+          localCache = {
+            version: 1,
+            books: [starter],
+            activeBookId: starter.id,
+            updatedAt: Date.now(),
+          };
+          await saveAccountEncryptedCache(user.uid, localCache);
+        }
+        setPayload(localCache);
+        setLastUpdatedAt(localCache.updatedAt);
+        setSaveStatus('saved');
+      }
+    } catch (err) {
+      // Fall back to encrypted offline cache if network/Firestore temporarily unreachable
+      const cached = await loadAccountEncryptedCache(user.uid);
+      if (cached) {
+        setPayload(cached);
+        setLastUpdatedAt(cached.updatedAt);
+        setSaveStatus('saved');
+      } else {
+        setAccountError(err instanceof Error ? err.message : 'Could not load your account books.');
+      }
+    } finally {
+      setAccountLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      setAuthUser(user);
+      setAuthReady(true);
+
+      if (!user) {
+        setAllowUnverifiedLocal(false);
+        setAccountError(null);
+        // Clear account payload if not in manual local-passphrase mode
+        if (!latestStateRef.current.key) {
+          setPayload(null);
+        }
+        return;
+      }
+
+      if (user.emailVerified) {
+        setCryptoKey(null);
+        setSaltBase64('');
+        await loadAccountWorkspace(user);
+      }
+    });
+
+    return () => unsubscribe();
+  }, [loadAccountWorkspace]);
+
   const persistImmediately = useCallback(async () => {
-    const { key, salt, payload: currentPayload } = latestStateRef.current;
-    if (!key || !salt || !currentPayload) return;
+    const { key, salt, payload: currentPayload, user } = latestStateRef.current;
+    if (!currentPayload) return;
+
+    if (user && (user.emailVerified || allowUnverifiedLocal)) {
+      setSaveStatus('saving');
+      try {
+        await saveAccountEncryptedCache(user.uid, currentPayload);
+        setSaveStatus('saved');
+        setLastUpdatedAt(currentPayload.updatedAt);
+      } catch {
+        setSaveStatus('error');
+      }
+      return;
+    }
+
+    if (!key || !salt) return;
     setSaveStatus('saving');
     try {
       await saveEncryptedVault(key, salt, currentPayload);
@@ -61,9 +173,9 @@ export default function App() {
     } catch {
       setSaveStatus('error');
     }
-  }, []);
+  }, [allowUnverifiedLocal]);
 
-  // Flush encrypted save when Android browser backgrounds or hides page
+  // Flush encrypted local save when Android browser backgrounds or hides page
   useEffect(() => {
     const handleVisibilityOrHide = () => {
       if (document.visibilityState === 'hidden') {
@@ -99,8 +211,21 @@ export default function App() {
       }
       setSaveStatus('saving');
       saveTimerRef.current = window.setTimeout(async () => {
-        const { key, salt, payload: latestPayload } = latestStateRef.current;
-        if (!key || !salt || !latestPayload) return;
+        const { key, salt, payload: latestPayload, user } = latestStateRef.current;
+        if (!latestPayload) return;
+
+        if (user) {
+          try {
+            await saveAccountEncryptedCache(user.uid, latestPayload);
+            setSaveStatus('saved');
+            setLastUpdatedAt(latestPayload.updatedAt);
+          } catch {
+            setSaveStatus('error');
+          }
+          return;
+        }
+
+        if (!key || !salt) return;
         try {
           await saveEncryptedVault(key, salt, latestPayload);
           setSaveStatus('saved');
@@ -113,6 +238,21 @@ export default function App() {
     },
     []
   );
+
+  const scheduleCloudSync = useCallback((syncKey: string, task: () => Promise<void>, delayMs = 550) => {
+    if (!authUser || !authUser.emailVerified || !navigator.onLine) return;
+    const prevTimer = cloudTimersRef.current.get(syncKey);
+    if (prevTimer) {
+      window.clearTimeout(prevTimer);
+    }
+    const timer = window.setTimeout(() => {
+      cloudTimersRef.current.delete(syncKey);
+      task().catch((err) => {
+        console.error('Cloud sync failed:', err);
+      });
+    }, delayMs);
+    cloudTimersRef.current.set(syncKey, timer);
+  }, [authUser]);
 
   const activeBook = useMemo<Book | null>(() => {
     if (!payload || payload.books.length === 0) return null;
@@ -127,7 +267,7 @@ export default function App() {
     );
   }, [activeBook]);
 
-  const handleUnlocked = (result: {
+  const handleLocalVaultUnlocked = (result: {
     key: CryptoKey;
     saltBase64: string;
     payload: VaultPayload;
@@ -140,12 +280,17 @@ export default function App() {
     setSaveStatus('saved');
   };
 
-  const handleLockVault = async () => {
+  const handleLockOrSignOut = async () => {
     if (saveTimerRef.current) {
       window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
     }
     await persistImmediately();
+
+    if (authUser) {
+      await signOut(auth);
+      setAllowUnverifiedLocal(false);
+    }
     setCryptoKey(null);
     setSaltBase64('');
     setPayload(null);
@@ -164,28 +309,49 @@ export default function App() {
   const handleUpdateBookMeta = (
     updates: Partial<Pick<Book, 'title' | 'subtitle' | 'author' | 'pageFormat'>>
   ) => {
+    if (!activeBook) return;
+    const bookId = activeBook.id;
     updateActiveBook((b) => ({ ...b, ...updates }));
+    if (authUser && authUser.emailVerified) {
+      scheduleCloudSync(`book-meta-${bookId}`, () =>
+        syncBookFields(authUser.uid, bookId, updates)
+      );
+    }
   };
 
   const handleUpdateChapterMeta = (
     chapterId: string,
     updates: Partial<Pick<Chapter, 'title' | 'number'>>
   ) => {
+    if (!activeBook) return;
+    const bookId = activeBook.id;
     updateActiveBook((b) => ({
       ...b,
       chapters: b.chapters.map((ch) =>
         ch.id === chapterId ? { ...ch, ...updates, updatedAt: Date.now() } : ch
       ),
     }));
+    if (authUser && authUser.emailVerified) {
+      scheduleCloudSync(`ch-meta-${chapterId}`, () =>
+        syncChapterMeta(authUser.uid, bookId, chapterId, updates)
+      );
+    }
   };
 
   const handleUpdateChapterContent = (chapterId: string, content: string) => {
+    if (!activeBook) return;
+    const bookId = activeBook.id;
     updateActiveBook((b) => ({
       ...b,
       chapters: b.chapters.map((ch) =>
         ch.id === chapterId ? { ...ch, content, updatedAt: Date.now() } : ch
       ),
     }));
+    if (authUser && authUser.emailVerified) {
+      scheduleCloudSync(`ch-content-${chapterId}`, () =>
+        syncChapterContent(authUser.uid, bookId, chapterId, content)
+      );
+    }
   };
 
   const handleAppendChapterText = (
@@ -193,73 +359,125 @@ export default function App() {
     newText: string,
     incrementSession: boolean
   ) => {
+    if (!activeBook) return;
+    const bookId = activeBook.id;
+    let nextContent = newText.trim();
+    let nextSessions = 0;
+
     updateActiveBook((b) => ({
       ...b,
       chapters: b.chapters.map((ch) => {
         if (ch.id !== chapterId) return ch;
         const existing = ch.content.trim();
-        const combined = existing ? `${existing}\n\n${newText.trim()}` : newText.trim();
+        nextContent = existing ? `${existing}\n\n${newText.trim()}` : newText.trim();
+        nextSessions = incrementSession ? ch.recordingSessions + 1 : ch.recordingSessions;
         return {
           ...ch,
-          content: combined,
+          content: nextContent,
           updatedAt: Date.now(),
-          recordingSessions: incrementSession
-            ? ch.recordingSessions + 1
-            : ch.recordingSessions,
+          recordingSessions: nextSessions,
         };
       }),
     }));
+
+    if (authUser && authUser.emailVerified) {
+      scheduleCloudSync(
+        `ch-content-${chapterId}`,
+        () => syncChapterContent(authUser.uid, bookId, chapterId, nextContent, nextSessions),
+        100
+      );
+    }
   };
 
   const handleSelectChapter = (chapterId: string) => {
+    if (!activeBook) return;
+    const bookId = activeBook.id;
     updateActiveBook((b) => ({ ...b, activeChapterId: chapterId }));
+    if (authUser && authUser.emailVerified) {
+      scheduleCloudSync(`book-active-ch-${bookId}`, () =>
+        syncBookFields(authUser.uid, bookId, { activeChapterId: chapterId }),
+        150
+      );
+    }
   };
 
   const handleCreateChapter = () => {
-    updateActiveBook((b) => {
-      const nextNum =
-        b.chapters.reduce((max, c) => Math.max(max, c.number), 0) + 1;
-      const newChapter: Chapter = {
-        id: crypto.randomUUID(),
-        number: nextNum,
-        title: `Chapter ${nextNum}`,
-        content: '',
-        updatedAt: Date.now(),
-        recordingSessions: 0,
-      };
-      return {
-        ...b,
-        chapters: [...b.chapters, newChapter],
-        activeChapterId: newChapter.id,
-      };
-    });
+    if (!activeBook) return;
+    const bookId = activeBook.id;
+    const nextNum = activeBook.chapters.reduce((max, c) => Math.max(max, c.number), 0) + 1;
+    const newChapter: Chapter = {
+      id: crypto.randomUUID(),
+      number: nextNum,
+      title: `Chapter ${nextNum}`,
+      content: '',
+      updatedAt: Date.now(),
+      recordingSessions: 0,
+    };
+    const nextOrder = activeBook.chapters.length;
+
+    updateActiveBook((b) => ({
+      ...b,
+      chapters: [...b.chapters, newChapter],
+      activeChapterId: newChapter.id,
+    }));
+
+    if (authUser && authUser.emailVerified) {
+      scheduleCloudSync(
+        `ch-create-${newChapter.id}`,
+        () => syncCreateChapter(authUser.uid, bookId, newChapter, nextOrder),
+        50
+      );
+    }
   };
 
   const handleDeleteChapter = (chapterId: string) => {
+    if (!activeBook || activeBook.chapters.length <= 1) return;
+    const bookId = activeBook.id;
+    const filtered = activeBook.chapters.filter((c) => c.id !== chapterId);
+    const nextActive =
+      activeBook.activeChapterId === chapterId ? filtered[0].id : activeBook.activeChapterId;
+
     updateActiveBook((b) => {
       if (b.chapters.length <= 1) return b;
-      const filtered = b.chapters.filter((c) => c.id !== chapterId);
-      const nextActive =
-        b.activeChapterId === chapterId ? filtered[0].id : b.activeChapterId;
+      const nextList = b.chapters.filter((c) => c.id !== chapterId);
+      const nextActiveId =
+        b.activeChapterId === chapterId ? nextList[0].id : b.activeChapterId;
       return {
         ...b,
-        chapters: filtered,
-        activeChapterId: nextActive,
+        chapters: nextList,
+        activeChapterId: nextActiveId,
       };
     });
+
+    if (authUser && authUser.emailVerified) {
+      scheduleCloudSync(
+        `ch-del-${chapterId}`,
+        () => syncDeleteChapter(authUser.uid, bookId, chapterId, nextActive),
+        50
+      );
+    }
   };
 
   const handleMoveChapter = (chapterId: string, direction: 'up' | 'down') => {
-    updateActiveBook((b) => {
-      const idx = b.chapters.findIndex((c) => c.id === chapterId);
-      if (idx < 0) return b;
-      const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
-      if (targetIdx < 0 || targetIdx >= b.chapters.length) return b;
-      const nextChapters = [...b.chapters];
-      const [moved] = nextChapters.splice(idx, 1);
-      nextChapters.splice(targetIdx, 0, moved);
-      return { ...b, chapters: nextChapters };
-    });
+    if (!activeBook) return;
+    const bookId = activeBook.id;
+    const idx = activeBook.chapters.findIndex((c) => c.id === chapterId);
+    if (idx < 0) return;
+    const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
+    if (targetIdx < 0 || targetIdx >= activeBook.chapters.length) return;
+    const reordered = [...activeBook.chapters];
+    const [moved] = reordered.splice(idx, 1);
+    reordered.splice(targetIdx, 0, moved);
+
+    updateActiveBook(() => ({ ...activeBook, chapters: reordered }));
+
+    if (authUser && authUser.emailVerified) {
+      scheduleCloudSync(
+        `ch-order-${bookId}`,
+        () => syncChapterOrder(authUser.uid, bookId, reordered),
+        150
+      );
+    }
   };
 
   const handleSelectBook = (bookId: string) => {
@@ -267,48 +485,140 @@ export default function App() {
       ...prev,
       activeBookId: bookId,
     }));
+    if (authUser && authUser.emailVerified) {
+      scheduleCloudSync(
+        `active-book`,
+        () => syncActiveBookSelection(authUser.uid, bookId),
+        100
+      );
+    }
     setActiveTab('record');
   };
 
   const handleCreateBook = (title: string) => {
     const newBook = createStarterBook();
     newBook.title = title;
+    if (authUser?.displayName) {
+      newBook.author = authUser.displayName;
+    }
     commitPayloadUpdate((prev) => ({
       ...prev,
       books: [newBook, ...prev.books],
       activeBookId: newBook.id,
     }));
+    if (authUser && authUser.emailVerified) {
+      scheduleCloudSync(`book-create-${newBook.id}`, () => syncCreateBook(authUser.uid, newBook), 50);
+    }
     setActiveTab('record');
   };
 
   const handleDeleteBook = (bookId: string) => {
+    if (!payload || payload.books.length <= 1) return;
+    const target = payload.books.find((b) => b.id === bookId);
+    const remaining = payload.books.filter((b) => b.id !== bookId);
+    const nextActiveId =
+      payload.activeBookId === bookId ? remaining[0].id : payload.activeBookId;
+
     commitPayloadUpdate((prev) => {
       if (prev.books.length <= 1) return prev;
-      const remaining = prev.books.filter((b) => b.id !== bookId);
-      const nextActiveId =
-        prev.activeBookId === bookId ? remaining[0].id : prev.activeBookId;
+      const nextBooks = prev.books.filter((b) => b.id !== bookId);
+      const nextActive =
+        prev.activeBookId === bookId ? nextBooks[0].id : prev.activeBookId;
       return {
         ...prev,
-        books: remaining,
-        activeBookId: nextActiveId,
+        books: nextBooks,
+        activeBookId: nextActive,
       };
     });
+
+    if (authUser && authUser.emailVerified && target) {
+      scheduleCloudSync(
+        `book-del-${bookId}`,
+        () => syncDeleteBook(authUser.uid, target, nextActiveId),
+        50
+      );
+    }
   };
 
-  if (!bootChecked) {
+  const handleRestoreAccountPayload = async (restoredPayload: VaultPayload) => {
+    commitPayloadUpdate(() => restoredPayload);
+    if (authUser && authUser.emailVerified) {
+      for (const b of restoredPayload.books) {
+        await syncCreateBook(authUser.uid, b);
+      }
+      await syncActiveBookSelection(authUser.uid, restoredPayload.activeBookId);
+    }
+  };
+
+  if (!bootChecked || !authReady || accountLoading) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
-        <p className="text-sm text-slate-500">Checking encrypted local storage...</p>
+      <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center gap-3 p-6">
+        <img
+          src="/pwa-192x192.png"
+          alt="Voice2Text"
+          className="h-12 w-12 rounded-2xl object-cover shadow-sm ring-1 ring-slate-900/10"
+        />
+        <p className="text-sm text-slate-500">
+          {accountLoading ? 'Loading your encrypted manuscripts...' : 'Initializing Voice2Text...'}
+        </p>
       </div>
     );
   }
 
-  if (!cryptoKey || !payload || !activeBook || !activeChapter) {
+  if (accountError) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+        <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-sm space-y-4">
+          <h1 className="font-display text-lg font-semibold text-slate-900">
+            Could not open your book library
+          </h1>
+          <p className="text-sm text-slate-600">{accountError}</p>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => authUser && loadAccountWorkspace(authUser)}
+              className="min-h-[42px] rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+            >
+              Try Again
+            </button>
+            <button
+              type="button"
+              onClick={handleLockOrSignOut}
+              className="min-h-[42px] rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              Sign Out
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const isLocalUnlocked = Boolean(cryptoKey && payload);
+  const isAccountUnlocked = Boolean(
+    authUser && (authUser.emailVerified || allowUnverifiedLocal) && payload
+  );
+
+  if (!payload || (!isLocalUnlocked && !isAccountUnlocked) || !activeBook || !activeChapter) {
+    const pendingUnverifiedUser =
+      authUser && !authUser.emailVerified && !allowUnverifiedLocal ? authUser : null;
+
     return (
       <VaultLockScreen
         vaultExists={vaultExists}
         lastUpdatedAt={lastUpdatedAt}
-        onUnlocked={handleUnlocked}
+        unverifiedUser={pendingUnverifiedUser}
+        onLocalVaultUnlocked={handleLocalVaultUnlocked}
+        onVerificationComplete={async () => {
+          if (auth.currentUser) {
+            setAuthUser(auth.currentUser);
+            await loadAccountWorkspace(auth.currentUser);
+          }
+        }}
+        onContinueLocalForUser={async (user) => {
+          setAllowUnverifiedLocal(true);
+          await loadAccountWorkspace(user, true);
+        }}
       />
     );
   }
@@ -318,13 +628,26 @@ export default function App() {
       {/* Desktop Top Bar (3-zone Top Bar Contract) */}
       <header className="no-print hidden lg:block sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-md">
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-8 px-6 py-3.5">
-          {/* Zone 1: Single-line wordmark */}
+          {/* Zone 1: Brand lockup */}
           <button
             type="button"
             onClick={() => setActiveTab('record')}
-            className="font-display text-xl font-semibold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-2.5 text-left whitespace-nowrap shrink-0"
           >
-            FolioVoice
+            <img
+              src="/pwa-192x192.png"
+              alt=""
+              aria-hidden="true"
+              className="h-9 w-9 rounded-lg object-cover shadow-xs ring-1 ring-slate-900/10"
+            />
+            <span className="leading-tight">
+              <span className="block font-display text-lg font-semibold tracking-tight text-slate-900">
+                Voice2Text
+              </span>
+              <span className="block text-[11px] font-medium text-slate-500">
+                Developed by Arsalan Mansoor
+              </span>
+            </span>
           </button>
 
           {/* Zone 2: Clean single-line navigation links */}
@@ -356,11 +679,11 @@ export default function App() {
           <div className="shrink-0">
             <button
               type="button"
-              onClick={handleLockVault}
+              onClick={handleLockOrSignOut}
               className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-slate-800 whitespace-nowrap shrink-0"
             >
-              <Lock className="h-3.5 w-3.5" />
-              Lock Vault
+              {authUser ? <LogOut className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
+              {authUser ? 'Sign Out' : 'Lock Vault'}
             </button>
           </div>
         </div>
@@ -371,10 +694,14 @@ export default function App() {
         <button
           type="button"
           onClick={() => setActiveTab('vault')}
-          className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl text-slate-700 hover:bg-slate-100"
+          className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl transition-opacity hover:opacity-90"
           aria-label="Open book library"
         >
-          <BookOpen className="h-5 w-5" />
+          <img
+            src="/pwa-192x192.png"
+            alt="Voice2Text"
+            className="h-8 w-8 rounded-lg object-cover shadow-xs ring-1 ring-slate-900/10"
+          />
         </button>
 
         <div className="min-w-0 flex-1 text-center">
@@ -388,13 +715,17 @@ export default function App() {
 
         <button
           type="button"
-          onClick={handleLockVault}
+          onClick={handleLockOrSignOut}
           className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl text-slate-700 hover:bg-slate-100"
-          aria-label="Lock encrypted vault"
+          aria-label={authUser ? 'Sign out' : 'Lock encrypted vault'}
         >
-          <Lock className="h-4 w-4" />
+          {authUser ? <LogOut className="h-4 w-4" /> : <Lock className="h-4 w-4" />}
         </button>
       </header>
+
+      <div className="no-print lg:hidden border-b border-slate-100 bg-white/90 px-4 py-1 text-left text-[11px] font-medium text-slate-500">
+        Developed by Arsalan Mansoor
+      </div>
 
       {/* Offline Banner */}
       {!isOnline && (
@@ -419,7 +750,9 @@ export default function App() {
                   ? 'Encrypting...'
                   : saveStatus === 'error'
                     ? 'Save error'
-                    : 'Encrypted locally'}
+                    : cloudSyncEnabled
+                      ? 'Synced & encrypted'
+                      : 'Encrypted locally'}
               </p>
 
               <div className="mt-5 flex items-center justify-between border-t border-slate-100 pt-4">
@@ -472,7 +805,7 @@ export default function App() {
                 Android & Offline App
               </p>
               <p className="text-xs leading-relaxed text-slate-500">
-                Install FolioVoice on your home screen to record chapters offline with encrypted storage.
+                Install Voice2Text on your home screen to record chapters offline with encrypted storage.
               </p>
               <PWAInstallButton variant="card" />
             </div>
@@ -519,6 +852,8 @@ export default function App() {
             <VaultLibraryManager
               payload={payload}
               activeBookId={activeBook.id}
+              authUser={authUser}
+              cloudSyncEnabled={cloudSyncEnabled}
               onSelectBook={handleSelectBook}
               onCreateBook={handleCreateBook}
               onDeleteBook={handleDeleteBook}
@@ -526,15 +861,13 @@ export default function App() {
                 setCryptoKey(key);
                 setSaltBase64(nextSalt);
               }}
-              onRestoreSuccess={handleUnlocked}
-              onLockVault={handleLockVault}
+              onRestoreSuccess={handleLocalVaultUnlocked}
+              onRestoreAccountPayload={handleRestoreAccountPayload}
+              onLockOrSignOut={handleLockOrSignOut}
             />
           )}
         </main>
       </div>
-
-      {/* Print Preview Studio renders its print-only sheets at root level when active, OR let's make sure PrintPreviewStudio works when active!
-          Note: PrintPreviewStudio is mounted when activeTab === 'print', which is where users select pages and press Print. */}
 
       {/* Mobile Fixed Thumb-Zone Bottom Tab Bar (64px) */}
       <nav

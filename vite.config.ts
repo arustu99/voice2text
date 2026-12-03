@@ -12,13 +12,13 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
+        includeAssets: ['favicon.ico', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
           id: '/',
-          name: 'FolioVoice Book Studio',
-          short_name: 'FolioVoice',
+          name: 'Voice2Text Book Studio',
+          short_name: 'Voice2Text',
           description: 'Encrypted voice-to-book recording studio for Android & web. Record chapters, edit prose, save privately on-device, and print selected pages.',
-          theme_color: '#0F172A',
+          theme_color: '#11243A',
           background_color: '#F8FAFC',
           display: 'standalone',
           orientation: 'portrait-primary',
@@ -46,6 +46,7 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           navigateFallbackDenylist: [/^\/api\//],
           runtimeCaching: [

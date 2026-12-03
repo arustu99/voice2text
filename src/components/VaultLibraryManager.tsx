@@ -1,10 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
+import type { User } from 'firebase/auth';
 import {
   BookPlus,
   Check,
+  Cloud,
   Download,
   KeyRound,
   Lock,
+  LogOut,
   ShieldCheck,
   Trash2,
   Upload,
@@ -12,7 +15,9 @@ import {
 import type { Book, VaultPayload } from '../types/book';
 import { countWords } from '../types/book';
 import {
+  createEncryptedBackupJson,
   exportEncryptedVaultRecord,
+  getAccountCacheByteSize,
   getVaultStatus,
   importEncryptedVaultRecord,
   rekeyEncryptedVault,
@@ -22,29 +27,40 @@ import { PWAInstallButton } from './PWAInstallButton';
 interface VaultLibraryManagerProps {
   payload: VaultPayload;
   activeBookId: string;
+  authUser: User | null;
+  cloudSyncEnabled: boolean;
   onSelectBook: (bookId: string) => void;
   onCreateBook: (title: string) => void;
   onDeleteBook: (bookId: string) => void;
   onRekeySuccess: (result: { key: CryptoKey; saltBase64: string }) => void;
   onRestoreSuccess: (result: { key: CryptoKey; saltBase64: string; payload: VaultPayload }) => void;
-  onLockVault: () => void;
+  onRestoreAccountPayload?: (payload: VaultPayload) => void;
+  onLockOrSignOut: () => void;
 }
 
 export const VaultLibraryManager: React.FC<VaultLibraryManagerProps> = ({
   payload,
   activeBookId,
+  authUser,
+  cloudSyncEnabled,
   onSelectBook,
   onCreateBook,
   onDeleteBook,
   onRekeySuccess,
   onRestoreSuccess,
-  onLockVault,
+  onRestoreAccountPayload,
+  onLockOrSignOut,
 }) => {
   const [newBookTitle, setNewBookTitle] = useState('');
   const [confirmDeleteBookId, setConfirmDeleteBookId] = useState<string | null>(null);
   const [vaultBytes, setVaultBytes] = useState<number>(0);
 
-  // Change passphrase form
+  // Account-mode export passphrase prompt
+  const [showExportPrompt, setShowExportPrompt] = useState(false);
+  const [exportPass, setExportPass] = useState('');
+  const [exportError, setExportError] = useState<string | null>(null);
+
+  // Change passphrase form (local vault mode)
   const [newPass, setNewPass] = useState('');
   const [confirmPass, setConfirmPass] = useState('');
   const [rekeyStatus, setRekeyStatus] = useState<string | null>(null);
@@ -58,10 +74,14 @@ export const VaultLibraryManager: React.FC<VaultLibraryManagerProps> = ({
   const importInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    getVaultStatus().then((status) => {
-      if (status.byteSize) setVaultBytes(status.byteSize);
-    });
-  }, [payload.updatedAt]);
+    if (authUser) {
+      getAccountCacheByteSize(authUser.uid).then((bytes) => setVaultBytes(bytes));
+    } else {
+      getVaultStatus().then((status) => {
+        if (status.byteSize) setVaultBytes(status.byteSize);
+      });
+    }
+  }, [payload.updatedAt, authUser]);
 
   const handleCreateBook = (e: React.FormEvent) => {
     e.preventDefault();
@@ -69,16 +89,38 @@ export const VaultLibraryManager: React.FC<VaultLibraryManagerProps> = ({
     setNewBookTitle('');
   };
 
-  const handleExportBackup = async () => {
-    const jsonText = await exportEncryptedVaultRecord();
+  const downloadBackupText = (jsonText: string) => {
     const blob = new Blob([jsonText], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
     const dateStamp = new Date().toISOString().slice(0, 10);
-    a.download = `foliovoice-backup-${dateStamp}.fvault`;
+    a.download = `voice2text-backup-${dateStamp}.fvault`;
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  const handleExportBackup = async () => {
+    if (authUser) {
+      setExportError(null);
+      setShowExportPrompt((v) => !v);
+      return;
+    }
+    const jsonText = await exportEncryptedVaultRecord();
+    downloadBackupText(jsonText);
+  };
+
+  const handleConfirmAccountExport = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setExportError(null);
+    if (exportPass.length < 4) {
+      setExportError('Choose a backup passphrase of at least 4 characters.');
+      return;
+    }
+    const jsonText = await createEncryptedBackupJson(exportPass, payload);
+    downloadBackupText(jsonText);
+    setExportPass('');
+    setShowExportPrompt(false);
   };
 
   const handleChangePassphrase = async (e: React.FormEvent) => {
@@ -124,7 +166,11 @@ export const VaultLibraryManager: React.FC<VaultLibraryManagerProps> = ({
       const restored = await importEncryptedVaultRecord(pendingImportText, importPass);
       setPendingImportText(null);
       setImportPass('');
-      onRestoreSuccess(restored);
+      if (authUser && onRestoreAccountPayload) {
+        onRestoreAccountPayload(restored.payload);
+      } else {
+        onRestoreSuccess(restored);
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
       setImportError(
@@ -159,11 +205,11 @@ export const VaultLibraryManager: React.FC<VaultLibraryManagerProps> = ({
           </div>
           <button
             type="button"
-            onClick={onLockVault}
+            onClick={onLockOrSignOut}
             className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap shrink-0"
           >
-            <Lock className="h-3.5 w-3.5" />
-            Lock Vault Now
+            {authUser ? <LogOut className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
+            {authUser ? 'Sign Out' : 'Lock Vault Now'}
           </button>
         </div>
 
@@ -279,7 +325,7 @@ export const VaultLibraryManager: React.FC<VaultLibraryManagerProps> = ({
                 Android Local Encryption & Backup
               </h3>
               <p className="text-xs text-slate-500 font-mono-tabular">
-                AES-256-GCM · PBKDF2-SHA256 · {(vaultBytes / 1024).toFixed(1)} KB encrypted on device
+                AES-256-GCM · {(vaultBytes / 1024).toFixed(1)} KB encrypted on device
               </p>
             </div>
           </div>
@@ -317,6 +363,38 @@ export const VaultLibraryManager: React.FC<VaultLibraryManagerProps> = ({
             <PWAInstallButton variant="card" />
           </div>
 
+          {showExportPrompt && (
+            <form onSubmit={handleConfirmAccountExport} className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3">
+              <p className="text-xs font-semibold text-slate-800">
+                Set a passphrase to encrypt this portable <span className="font-mono-tabular">.fvault</span> backup:
+              </p>
+              <input
+                type="password"
+                value={exportPass}
+                onChange={(e) => setExportPass(e.target.value)}
+                placeholder="At least 4 characters"
+                required
+                className="min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
+              />
+              {exportError && <p className="text-xs text-red-700">{exportError}</p>}
+              <div className="flex items-center gap-2">
+                <button
+                  type="submit"
+                  className="min-h-[40px] rounded-xl bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800"
+                >
+                  Encrypt & Download
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowExportPrompt(false)}
+                  className="min-h-[40px] rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700"
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          )}
+
           {pendingImportText && (
             <form onSubmit={handleConfirmImport} className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3">
               <p className="text-xs font-semibold text-slate-800">
@@ -353,63 +431,106 @@ export const VaultLibraryManager: React.FC<VaultLibraryManagerProps> = ({
           )}
         </section>
 
-        {/* Change Passphrase Section */}
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6">
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-slate-100 text-slate-800">
-              <KeyRound className="h-5 w-5" />
-            </div>
+        {/* Right Card: Signed-in Account Sync Info OR Local Passphrase Change */}
+        {authUser ? (
+          <section className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 flex flex-col justify-between">
             <div>
-              <h3 className="font-display text-lg font-semibold text-slate-900">
-                Change Vault Passphrase
-              </h3>
-              <p className="text-xs text-slate-500">
-                Re-encrypts all books and chapters with a fresh PBKDF2 salt
-              </p>
-            </div>
-          </div>
+              <div className="flex items-center gap-3">
+                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-slate-100 text-slate-800">
+                  <Cloud className="h-5 w-5" />
+                </div>
+                <div>
+                  <h3 className="font-display text-lg font-semibold text-slate-900">
+                    Signed-In Account
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    {authUser.email || 'Authenticated author'}
+                  </p>
+                </div>
+              </div>
 
-          <form onSubmit={handleChangePassphrase} className="mt-4 space-y-3">
-            <div>
-              <label htmlFor="new-vault-pass" className="block text-xs font-medium text-slate-600">
-                New Passphrase
-              </label>
-              <input
-                id="new-vault-pass"
-                type="password"
-                value={newPass}
-                onChange={(e) => setNewPass(e.target.value)}
-                placeholder="At least 4 characters"
-                className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm text-slate-900 focus:border-blue-700 focus:bg-white focus:outline-none"
-              />
-            </div>
-
-            <div>
-              <label htmlFor="confirm-new-vault-pass" className="block text-xs font-medium text-slate-600">
-                Confirm New Passphrase
-              </label>
-              <input
-                id="confirm-new-vault-pass"
-                type="password"
-                value={confirmPass}
-                onChange={(e) => setConfirmPass(e.target.value)}
-                placeholder="Re-enter new passphrase"
-                className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm text-slate-900 focus:border-blue-700 focus:bg-white focus:outline-none"
-              />
+              <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-600 space-y-2">
+                <p>
+                  <strong className="text-slate-900">Cloud Sync:</strong>{' '}
+                  {cloudSyncEnabled
+                    ? 'Active — your books and chapters automatically sync to your account and stay encrypted locally on this device.'
+                    : 'Local-only until you verify your email address.'}
+                </p>
+                <p className="text-xs text-slate-500">
+                  Signed in as {authUser.displayName || authUser.email}. You can sign in on Android Chrome with the same Google or email account to resume writing.
+                </p>
+              </div>
             </div>
 
-            {rekeyError && <p className="text-xs text-red-700">{rekeyError}</p>}
-            {rekeyStatus && <p className="text-xs font-medium text-emerald-700">{rekeyStatus}</p>}
+            <div className="mt-5">
+              <button
+                type="button"
+                onClick={onLockOrSignOut}
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-xs font-semibold text-white hover:bg-slate-800"
+              >
+                <LogOut className="h-4 w-4" />
+                Sign Out of Account
+              </button>
+            </div>
+          </section>
+        ) : (
+          <section className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6">
+            <div className="flex items-center gap-3">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-slate-100 text-slate-800">
+                <KeyRound className="h-5 w-5" />
+              </div>
+              <div>
+                <h3 className="font-display text-lg font-semibold text-slate-900">
+                  Change Vault Passphrase
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Re-encrypts all books and chapters with a fresh PBKDF2 salt
+                </p>
+              </div>
+            </div>
 
-            <button
-              type="submit"
-              disabled={isRekeying}
-              className="min-h-[44px] rounded-xl bg-slate-900 px-5 py-2.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
-            >
-              {isRekeying ? 'Re-encrypting...' : 'Update Passphrase'}
-            </button>
-          </form>
-        </section>
+            <form onSubmit={handleChangePassphrase} className="mt-4 space-y-3">
+              <div>
+                <label htmlFor="new-vault-pass" className="block text-xs font-medium text-slate-600">
+                  New Passphrase
+                </label>
+                <input
+                  id="new-vault-pass"
+                  type="password"
+                  value={newPass}
+                  onChange={(e) => setNewPass(e.target.value)}
+                  placeholder="At least 4 characters"
+                  className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm text-slate-900 focus:border-blue-700 focus:bg-white focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="confirm-new-vault-pass" className="block text-xs font-medium text-slate-600">
+                  Confirm New Passphrase
+                </label>
+                <input
+                  id="confirm-new-vault-pass"
+                  type="password"
+                  value={confirmPass}
+                  onChange={(e) => setConfirmPass(e.target.value)}
+                  placeholder="Re-enter new passphrase"
+                  className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm text-slate-900 focus:border-blue-700 focus:bg-white focus:outline-none"
+                />
+              </div>
+
+              {rekeyError && <p className="text-xs text-red-700">{rekeyError}</p>}
+              {rekeyStatus && <p className="text-xs font-medium text-emerald-700">{rekeyStatus}</p>}
+
+              <button
+                type="submit"
+                disabled={isRekeying}
+                className="min-h-[44px] rounded-xl bg-slate-900 px-5 py-2.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
+              >
+                {isRekeying ? 'Re-encrypting...' : 'Update Passphrase'}
+              </button>
+            </form>
+          </section>
+        )}
       </div>
     </div>
   );
