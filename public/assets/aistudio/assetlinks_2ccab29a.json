@@ -1,0 +1,8 @@
+[{
+      "relation": ["delegate_permission/common.handle_all_urls"],
+      "target": {
+        "namespace": "android_app",
+        "package_name": "studio.ai.voice2text.twa",
+        "sha256_cert_fingerprints": ["8F:26:39:E6:0F:8D:16:43:39:F7:6F:1E:E6:76:9B:FD:A3:E9:91:D8:DD:BD:7A:A0:F2:AC:D0:0E:A4:77:7C:CB"]
+      }
+    }]

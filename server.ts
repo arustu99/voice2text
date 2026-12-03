@@ -210,6 +210,18 @@ async function startServer() {
     }
   });
 
+  app.get('/.well-known/assetlinks.json', (_req, res) => {
+    const devAssetLinks = path.resolve(__dirname, 'public', '.well-known', 'assetlinks.json');
+    const distAssetLinks = path.resolve(__dirname, 'dist', '.well-known', 'assetlinks.json');
+    const targetPath = fs.existsSync(distAssetLinks) ? distAssetLinks : devAssetLinks;
+    if (!fs.existsSync(targetPath)) {
+      return res.status(404).json({ error: 'assetlinks.json not found' });
+    }
+    res.setHeader('Content-Type', 'application/json');
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    return res.sendFile(targetPath);
+  });
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -222,7 +234,7 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
+    app.use(express.static(distDir, { dotfiles: 'allow' }));
     app.get('*', (_req, res) => {
       const indexPath = path.join(distDir, 'index.html');
       if (fs.existsSync(indexPath)) {
