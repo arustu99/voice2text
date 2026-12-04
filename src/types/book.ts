@@ -75,7 +75,7 @@ export function createStarterBook(): Book {
   const chapterId = crypto.randomUUID();
   return {
     id: crypto.randomUUID(),
-    title: 'Untitled Manuscript',
+    title: '',
     subtitle: '',
     author: '',
     pageFormat: 'trade',
@@ -86,7 +86,7 @@ export function createStarterBook(): Book {
       {
         id: chapterId,
         number: 1,
-        title: 'The Beginning',
+        title: '',
         content: '',
         updatedAt: now,
         recordingSessions: 0,

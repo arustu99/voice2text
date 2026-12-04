@@ -8,6 +8,7 @@ import {
   KeyRound,
   Lock,
   LogOut,
+  RotateCcw,
   ShieldCheck,
   Trash2,
   Upload,
@@ -36,6 +37,7 @@ interface VaultLibraryManagerProps {
   onRestoreSuccess: (result: { key: CryptoKey; saltBase64: string; payload: VaultPayload }) => void;
   onRestoreAccountPayload?: (payload: VaultPayload) => void;
   onLockOrSignOut: () => void;
+  onRequestResetData?: () => void;
 }
 
 export const VaultLibraryManager: React.FC<VaultLibraryManagerProps> = ({
@@ -50,6 +52,7 @@ export const VaultLibraryManager: React.FC<VaultLibraryManagerProps> = ({
   onRestoreSuccess,
   onRestoreAccountPayload,
   onLockOrSignOut,
+  onRequestResetData,
 }) => {
   const [newBookTitle, setNewBookTitle] = useState('');
   const [confirmDeleteBookId, setConfirmDeleteBookId] = useState<string | null>(null);
@@ -532,6 +535,30 @@ export const VaultLibraryManager: React.FC<VaultLibraryManagerProps> = ({
           </section>
         )}
       </div>
+
+      {/* Start Fresh / Reset All Data */}
+      {onRequestResetData && (
+        <section className="rounded-2xl border border-red-200 bg-white p-5 sm:p-6">
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h3 className="font-display text-lg font-semibold text-slate-900">
+                Start Fresh (Reset All Data)
+              </h3>
+              <p className="mt-0.5 text-sm text-slate-600">
+                Erase all existing books, chapters, and recorded text so you can start completely clean from Chapter 1.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onRequestResetData}
+              className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-semibold text-red-700 transition-colors hover:bg-red-100 whitespace-nowrap shrink-0"
+            >
+              <RotateCcw className="h-4 w-4" />
+              Reset All Data
+            </button>
+          </div>
+        </section>
+      )}
     </div>
   );
 };

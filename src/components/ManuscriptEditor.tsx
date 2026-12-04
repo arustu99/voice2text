@@ -93,7 +93,7 @@ export const ManuscriptEditor: React.FC<ManuscriptEditorProps> = ({
         <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <div className="sm:col-span-2">
             <label htmlFor="edit-book-title" className="block text-xs font-medium text-slate-500">
-              Book Title
+              Book Title <span className="font-normal text-slate-400">(optional)</span>
             </label>
             <input
               id="edit-book-title"
@@ -101,7 +101,7 @@ export const ManuscriptEditor: React.FC<ManuscriptEditorProps> = ({
               dir="auto"
               value={book.title}
               onChange={(e) => onUpdateBookMeta({ title: e.target.value })}
-              placeholder="Title of your book"
+              placeholder="Book title (optional)"
               className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 font-display text-base font-semibold text-slate-900 focus:border-blue-700 focus:bg-white focus:outline-none"
             />
           </div>

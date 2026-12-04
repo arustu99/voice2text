@@ -2,11 +2,13 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
   FileAudio,
+  FileText,
   Languages,
   Mic,
   Pause,
   Play,
   Plus,
+  Printer,
   RotateCcw,
   Square,
   Wand2,
@@ -44,9 +46,13 @@ interface RecordStudioProps {
   chapter: Chapter;
   onUpdateBookMeta: (updates: Partial<Pick<Book, 'title' | 'subtitle' | 'author'>>) => void;
   onUpdateChapterMeta: (chapterId: string, updates: Partial<Pick<Chapter, 'title' | 'number'>>) => void;
+  onUpdateChapterContent: (chapterId: string, content: string) => void;
   onSelectChapter: (chapterId: string) => void;
   onCreateChapter: () => void;
   onAppendChapterText: (chapterId: string, newText: string, incrementSession: boolean) => void;
+  onOpenEditor: () => void;
+  onOpenPrintStudio: () => void;
+  onRequestResetData?: () => void;
 }
 
 function blobToBase64(blob: Blob): Promise<string> {
@@ -83,9 +89,13 @@ export const RecordStudio: React.FC<RecordStudioProps> = ({
   chapter,
   onUpdateBookMeta,
   onUpdateChapterMeta,
+  onUpdateChapterContent,
   onSelectChapter,
   onCreateChapter,
   onAppendChapterText,
+  onOpenEditor,
+  onOpenPrintStudio,
+  onRequestResetData,
 }) => {
   const isOnline = useOnlineStatus();
 
@@ -116,16 +126,16 @@ export const RecordStudio: React.FC<RecordStudioProps> = ({
   const [liveFinalTranscript, setLiveFinalTranscript] = useState('');
   const [liveInterimTranscript, setLiveInterimTranscript] = useState('');
 
-  // Draft result after recording stops
-  const [draftText, setDraftText] = useState('');
-  const [rawTranscript, setRawTranscript] = useState('');
+  // Latest recorded segment & auto-save status
+  const [lastSegmentRaw, setLastSegmentRaw] = useState('');
   const [isTranscribing, setIsTranscribing] = useState(false);
   const [isReformatting, setIsReformatting] = useState(false);
+  const [isEditingInline, setIsEditingInline] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [savedToast, setSavedToast] = useState(false);
 
-  // Audio refs
+  // Audio & editor refs
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const streamRef = useRef<MediaStream | null>(null);
@@ -137,11 +147,20 @@ export const RecordStudio: React.FC<RecordStudioProps> = ({
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const liveTranscriptAccumRef = useRef<string>('');
   const fileUploadRef = useRef<HTMLInputElement | null>(null);
+  const savedTextAreaRef = useRef<HTMLTextAreaElement | null>(null);
   const recordingStateRef = useRef<'idle' | 'recording' | 'paused'>('idle');
 
   useEffect(() => {
     recordingStateRef.current = recordingState;
   }, [recordingState]);
+
+  // Scroll saved text area to the latest end when reopening or adding text
+  useEffect(() => {
+    const el = savedTextAreaRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [chapter.id, chapter.recordingSessions]);
 
   useEffect(() => {
     return () => {
@@ -343,12 +362,21 @@ export const RecordStudio: React.FC<RecordStudioProps> = ({
     }
   };
 
+  const triggerAutoSavedToast = () => {
+    setSavedToast(true);
+    window.setTimeout(() => setSavedToast(false), 3200);
+  };
+
   const processRecordedBlob = async (blob: Blob, fallbackText: string) => {
+    const chapterLabel = chapter.title ? `Chapter ${chapter.number}: ${chapter.title}` : `Chapter ${chapter.number}`;
+
     if (!isOnline) {
       if (fallbackText.trim()) {
-        setRawTranscript(fallbackText.trim());
-        setDraftText(fallbackText.trim());
-        setStatusMessage('Offline mode: saved your live on-device speech transcript.');
+        const clean = fallbackText.trim();
+        setLastSegmentRaw(clean);
+        onAppendChapterText(chapter.id, clean, true);
+        triggerAutoSavedToast();
+        setStatusMessage(`Offline mode: auto-saved your live transcript to ${chapterLabel}.`);
       } else {
         setErrorMessage('You are offline and browser live speech did not capture text. Connect to transcribe recorded audio.');
       }
@@ -356,7 +384,7 @@ export const RecordStudio: React.FC<RecordStudioProps> = ({
     }
 
     setIsTranscribing(true);
-    setStatusMessage('Converting voice recording into book prose...');
+    setStatusMessage('Converting recording to text and auto-saving...');
     try {
       const base64 = await blobToBase64(blob);
       const mimeType = blob.type || 'audio/webm';
@@ -368,8 +396,8 @@ export const RecordStudio: React.FC<RecordStudioProps> = ({
           mimeType,
           mode: dictationStyle,
           language: inputLanguage,
-          bookTitle: book.title,
-          chapterTitle: `Chapter ${chapter.number}: ${chapter.title}`,
+          bookTitle: book.title || 'Untitled Manuscript',
+          chapterTitle: chapterLabel,
           previousContext: chapter.content.slice(-500),
         }),
       });
@@ -382,24 +410,29 @@ export const RecordStudio: React.FC<RecordStudioProps> = ({
       const converted = (data.formattedText || data.rawTranscript || '').trim();
       if (!converted) {
         if (fallbackText.trim()) {
-          setRawTranscript(fallbackText.trim());
-          setDraftText(fallbackText.trim());
-          setStatusMessage('Used live browser speech transcript.');
+          const clean = fallbackText.trim();
+          setLastSegmentRaw(clean);
+          onAppendChapterText(chapter.id, clean, true);
+          triggerAutoSavedToast();
+          setStatusMessage(`Auto-saved live browser speech transcript to ${chapterLabel}.`);
         } else {
           setStatusMessage('No speech was detected in that recording.');
         }
         return;
       }
 
-      setRawTranscript(data.rawTranscript || converted);
-      setDraftText((prev) => (prev ? `${prev}\n\n${converted}` : converted));
-      setStatusMessage('Converted to book prose. Review or append to your chapter.');
+      setLastSegmentRaw(data.rawTranscript || converted);
+      onAppendChapterText(chapter.id, converted, true);
+      triggerAutoSavedToast();
+      setStatusMessage(`Transcribed & auto-saved to ${chapterLabel}.`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Transcription error.';
       if (fallbackText.trim()) {
-        setRawTranscript(fallbackText.trim());
-        setDraftText((prev) => (prev ? `${prev}\n\n${fallbackText.trim()}` : fallbackText.trim()));
-        setStatusMessage(`Cloud transcription unavailable (${msg}). Kept your on-device live transcript.`);
+        const clean = fallbackText.trim();
+        setLastSegmentRaw(clean);
+        onAppendChapterText(chapter.id, clean, true);
+        triggerAutoSavedToast();
+        setStatusMessage(`Cloud transcription unavailable (${msg}). Auto-saved your on-device transcript.`);
       } else {
         setStatusMessage(null);
         setErrorMessage(msg);
@@ -443,15 +476,9 @@ export const RecordStudio: React.FC<RecordStudioProps> = ({
     e.target.value = '';
   };
 
-  const handleReformatDraft = async (targetStyle: DictationStyle) => {
-    const sourceText = (rawTranscript || draftText).trim();
-    if (!sourceText) return;
-    setDictationStyle(targetStyle);
-
-    if (targetStyle === 'verbatim' && rawTranscript) {
-      setDraftText(rawTranscript);
-      return;
-    }
+  const handlePolishSavedChapter = async () => {
+    const sourceText = chapter.content.trim();
+    if (!sourceText || !isOnline) return;
 
     setIsReformatting(true);
     setErrorMessage(null);
@@ -461,68 +488,64 @@ export const RecordStudio: React.FC<RecordStudioProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           rawText: sourceText,
-          style: targetStyle,
-          language: inputLanguage,
-          bookTitle: book.title,
-          chapterTitle: `Chapter ${chapter.number}: ${chapter.title}`,
-          previousContext: chapter.content.slice(-500),
+          style: dictationStyle === 'verbatim' ? 'book' : dictationStyle,
+          language: containsRtlScript(sourceText) ? 'auto' : inputLanguage,
+          bookTitle: book.title || 'Untitled Manuscript',
+          chapterTitle: `Chapter ${chapter.number}${chapter.title ? `: ${chapter.title}` : ''}`,
         }),
       });
       const data = await safeReadJson<{ error?: string; formattedText?: string }>(response);
       if (!response.ok) {
-        throw new Error(data.error || `Could not reformat draft (${response.status}).`);
+        throw new Error(data.error || `Could not polish chapter text (${response.status}).`);
       }
       if (data.formattedText) {
-        setDraftText(data.formattedText);
+        onUpdateChapterContent(chapter.id, data.formattedText);
+        triggerAutoSavedToast();
+        setStatusMessage('Polished prose and auto-saved.');
       }
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Unable to reformat text.');
+      setErrorMessage(err instanceof Error ? err.message : 'Unable to polish chapter text.');
     } finally {
       setIsReformatting(false);
     }
   };
 
-  const handleAppendToChapter = () => {
-    if (!draftText.trim()) return;
-    onAppendChapterText(chapter.id, draftText.trim(), true);
-    setDraftText('');
-    setRawTranscript('');
-    setStatusMessage(null);
-    setSavedToast(true);
-    window.setTimeout(() => setSavedToast(false), 2600);
-  };
-
   const chapterWords = countWords(chapter.content);
+  const displayChapterHeading = chapter.title
+    ? `Chapter ${chapter.number}: ${chapter.title}`
+    : `Chapter ${chapter.number}`;
 
   return (
     <div className="space-y-6">
-      {/* Book & Chapter Destination Header */}
+      {/* Chapter Name (Primary) & Book Title (Optional) */}
       <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-6">
         <div className="grid grid-cols-1 gap-4 md:grid-cols-12 md:items-end">
           <div className="md:col-span-5">
-            <label htmlFor="rec-book-title" className="block text-xs font-medium text-slate-500">
-              Book Title
+            <label htmlFor="rec-chapter-title" className="block text-xs font-medium text-slate-600">
+              Chapter {chapter.number} Name
             </label>
             <input
-              id="rec-book-title"
+              id="rec-chapter-title"
               type="text"
-              value={book.title}
-              onChange={(e) => onUpdateBookMeta({ title: e.target.value })}
-              placeholder="Enter book title"
+              dir="auto"
+              value={chapter.title}
+              onChange={(e) => onUpdateChapterMeta(chapter.id, { title: e.target.value })}
+              placeholder={`Enter Chapter ${chapter.number} name`}
               className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 font-display text-base font-semibold text-slate-900 focus:border-blue-700 focus:bg-white focus:outline-none"
             />
           </div>
 
           <div className="md:col-span-4">
-            <label htmlFor="rec-chapter-title" className="block text-xs font-medium text-slate-500">
-              Chapter {chapter.number} Title
+            <label htmlFor="rec-book-title" className="block text-xs font-medium text-slate-500">
+              Book Title <span className="font-normal text-slate-400">(optional)</span>
             </label>
             <input
-              id="rec-chapter-title"
+              id="rec-book-title"
               type="text"
-              value={chapter.title}
-              onChange={(e) => onUpdateChapterMeta(chapter.id, { title: e.target.value })}
-              placeholder="Chapter title"
+              dir="auto"
+              value={book.title}
+              onChange={(e) => onUpdateBookMeta({ title: e.target.value })}
+              placeholder="Book title (optional)"
               className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm font-medium text-slate-900 focus:border-blue-700 focus:bg-white focus:outline-none"
             />
           </div>
@@ -536,7 +559,7 @@ export const RecordStudio: React.FC<RecordStudioProps> = ({
             >
               {book.chapters.map((ch) => (
                 <option key={ch.id} value={ch.id}>
-                  Ch. {ch.number}: {ch.title || 'Untitled'}
+                  Ch. {ch.number}{ch.title ? `: ${ch.title}` : ''}
                 </option>
               ))}
             </select>
@@ -554,14 +577,29 @@ export const RecordStudio: React.FC<RecordStudioProps> = ({
 
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
           <span>
-            Saving directly to Chapter {chapter.number} · <span className="font-mono-tabular">{chapterWords}</span> words currently in chapter
+            Active: <span className="font-semibold text-slate-700">{displayChapterHeading}</span> ·{' '}
+            <span className="font-mono-tabular">{chapterWords}</span> words saved
           </span>
-          {savedToast && (
-            <span className="inline-flex items-center gap-1 font-medium text-emerald-700">
-              <Check className="h-3.5 w-3.5" />
-              Encrypted & added to Chapter {chapter.number}
-            </span>
-          )}
+          <div className="flex flex-wrap items-center gap-3">
+            {(savedToast || chapter.content.trim().length > 0) && (
+              <span className="inline-flex items-center gap-1 font-medium text-emerald-700">
+                <Check className="h-3.5 w-3.5" />
+                {savedToast ? `Auto-saved to Chapter ${chapter.number}` : 'Auto-saved · Resumes from here'}
+              </span>
+            )}
+            {onRequestResetData && (
+              <button
+                type="button"
+                disabled={recordingState !== 'idle' || isTranscribing}
+                onClick={onRequestResetData}
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-slate-500 transition-colors hover:bg-red-50 hover:text-red-700 disabled:opacity-40"
+                title="Clear all saved data and start fresh"
+              >
+                <RotateCcw className="h-3 w-3" />
+                Reset Data
+              </button>
+            )}
+          </div>
         </div>
       </section>
 
@@ -755,24 +793,31 @@ export const RecordStudio: React.FC<RecordStudioProps> = ({
         )}
       </section>
 
-      {/* Draft Review & Chapter Insertion Card */}
-      {(draftText || isTranscribing) && (
+      {/* Auto-Saved Chapter Text (immediately visible after stopping & when reopening app) */}
+      {(chapter.content.trim().length > 0 || isTranscribing || Boolean(lastSegmentRaw)) && (
         <section className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h3 className="font-display text-lg font-semibold text-slate-900">
-                Converted Chapter Draft
-              </h3>
-              <p className="text-xs text-slate-500">
-                Edit any wording below before adding to Chapter {chapter.number}: {chapter.title || 'Untitled'}
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="font-display text-lg font-semibold text-slate-900">
+                  {displayChapterHeading} — Text
+                </h3>
+                <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700">
+                  <Check className="h-3 w-3" />
+                  Auto-saved
+                </span>
+              </div>
+              <p className="mt-0.5 text-xs text-slate-500">
+                Every recording and edit is saved automatically—next time you open Voice2Text, you resume right here.
               </p>
             </div>
-            <div className="flex items-center gap-2">
-              {isOnline && draftText.trim() && (
+
+            <div className="flex flex-wrap items-center gap-2">
+              {isOnline && chapter.content.trim() && (
                 <button
                   type="button"
-                  disabled={isReformatting}
-                  onClick={() => handleReformatDraft('book')}
+                  disabled={isReformatting || isTranscribing}
+                  onClick={handlePolishSavedChapter}
                   className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
                 >
                   <Wand2 className="h-3.5 w-3.5" />
@@ -782,50 +827,65 @@ export const RecordStudio: React.FC<RecordStudioProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  setDraftText('');
-                  setRawTranscript('');
-                  setStatusMessage(null);
+                  setIsEditingInline(true);
+                  window.setTimeout(() => savedTextAreaRef.current?.focus(), 20);
                 }}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50 hover:text-red-700 whitespace-nowrap shrink-0"
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
               >
-                <RotateCcw className="h-3.5 w-3.5" />
-                Discard
+                <FileText className="h-3.5 w-3.5" />
+                {isEditingInline ? 'Editing Below' : 'Edit Text'}
+              </button>
+              <button
+                type="button"
+                onClick={onOpenEditor}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+              >
+                Full Editor
+              </button>
+              <button
+                type="button"
+                disabled={!chapter.content.trim()}
+                onClick={onOpenPrintStudio}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-50 whitespace-nowrap shrink-0"
+              >
+                <Printer className="h-3.5 w-3.5" />
+                Print Pages
               </button>
             </div>
           </div>
 
           <textarea
-            value={draftText}
-            onChange={(e) => setDraftText(e.target.value)}
-            rows={8}
-            dir={selectedLanguageObj.isRtl || containsRtlScript(draftText) ? 'rtl' : 'ltr'}
+            ref={savedTextAreaRef}
+            value={chapter.content}
+            onFocus={() => setIsEditingInline(true)}
+            onChange={(e) => onUpdateChapterContent(chapter.id, e.target.value)}
+            rows={9}
+            dir={selectedLanguageObj.isRtl || containsRtlScript(chapter.content) ? 'rtl' : 'ltr'}
             placeholder={
               isTranscribing
                 ? 'Transcribing audio recording...'
                 : selectedLanguageObj.code.startsWith('ur')
                   ? 'آپ کی اردو تحریر یہاں ظاہر ہوگی...'
-                  : 'Your converted book text will appear here...'
+                  : 'Your recorded text will appear and auto-save here...'
             }
-            className={`mt-4 w-full rounded-xl border border-slate-200 bg-slate-50 p-4 font-display text-base text-slate-900 focus:border-blue-700 focus:bg-white focus:outline-none ${
-              selectedLanguageObj.isRtl || containsRtlScript(draftText)
+            className={`mt-4 w-full rounded-xl border p-4 font-display text-base text-slate-900 transition-colors focus:border-blue-700 focus:bg-white focus:outline-none ${
+              isEditingInline
+                ? 'border-blue-300 bg-white'
+                : 'border-slate-200 bg-slate-50'
+            } ${
+              selectedLanguageObj.isRtl || containsRtlScript(chapter.content)
                 ? 'text-right leading-[2.15]'
                 : 'leading-relaxed'
             }`}
           />
 
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-            <span className="text-xs text-slate-500 font-mono-tabular">
-              {countWords(draftText)} words in draft
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+            <span className="font-mono-tabular">
+              {chapterWords} {chapterWords === 1 ? 'word' : 'words'} in {displayChapterHeading}
             </span>
-            <button
-              type="button"
-              disabled={!draftText.trim() || isTranscribing}
-              onClick={handleAppendToChapter}
-              className="inline-flex min-h-[46px] items-center justify-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0"
-            >
-              <Check className="h-4 w-4" />
-              Save to Chapter {chapter.number}
-            </button>
+            <span>
+              Tap inside the text above anytime to edit—changes auto-save automatically.
+            </span>
           </div>
         </section>
       )}

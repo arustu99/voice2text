@@ -181,7 +181,7 @@ export async function ensureAndLoadCloudLibrary(user: User): Promise<VaultPayloa
       const fallbackCh: Chapter = {
         id: crypto.randomUUID(),
         number: 1,
-        title: 'The Beginning',
+        title: '',
         content: '',
         updatedAt: Date.now(),
         recordingSessions: 0,
@@ -191,7 +191,7 @@ export async function ensureAndLoadCloudLibrary(user: User): Promise<VaultPayloa
 
     books.push({
       id: bData.id || bookDoc.id,
-      title: bData.title ?? 'Untitled Manuscript',
+      title: bData.title ?? '',
       subtitle: bData.subtitle ?? '',
       author: bData.author ?? '',
       pageFormat: sanitizePageFormat(bData.pageFormat),
@@ -486,3 +486,29 @@ export async function syncChapterOrder(
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
+
+export async function syncResetAllData(
+  uid: string,
+  oldBooks: Book[],
+  freshStarter: Book
+): Promise<void> {
+  // Create the fresh starter book and point activeBookId to it first
+  await syncCreateBook(uid, freshStarter);
+
+  // Delete all previous books and their chapters cleanly
+  for (const oldBook of oldBooks) {
+    if (oldBook.id === freshStarter.id) continue;
+    const path = `users/${uid}/books/${oldBook.id}`;
+    const batch = writeBatch(db);
+    for (const ch of oldBook.chapters) {
+      batch.delete(doc(db, 'users', uid, 'books', oldBook.id, 'chapters', ch.id));
+    }
+    batch.delete(doc(db, 'users', uid, 'books', oldBook.id));
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, path);
+    }
+  }
+}
+
